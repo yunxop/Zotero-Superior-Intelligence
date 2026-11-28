@@ -1,6 +1,6 @@
 // Build a self-contained bilingual reading attachment from verified PDF text.
 var SIPaperAnnotation = {
-  formatVersion: 3,
+  formatVersion: 4,
   running: new Set(),
   defaultPrompt: `采用流畅的中文学术表达逐段意译，保留数据、限定语和引文。
 批注应说明段落功能、它在全文论证链中的位置，以及具体的论证技巧或潜在漏洞。区分作者明确陈述的内容与可推断的解释。
@@ -34,6 +34,72 @@ var SIPaperAnnotation = {
   publisherLine(text) {
     return /^(?:contents lists available at|journal homepage:)\s+.{1,120}$/i.test(text) ||
       /^available online .{0,90}(?:all rights reserved|©).{0,80}$/i.test(text);
+  },
+  leadAuthor(item) {
+    const author = (item?.getCreators?.() || []).find(creator =>
+      creator.creatorType === "author" || (creator.creatorTypeID != null && creator.creatorTypeID === Zotero.CreatorTypes?.getID?.("author")));
+    return author ? [author.firstName, author.lastName || author.name].filter(Boolean).join(" ") : "";
+  },
+  compactFrontMatter(raw, ranges, title, leadAuthor = "") {
+    // Keep UTF-16 offsets so page links still point into the original PDF.
+    const firstPageEnd = ranges?.find(range => range.page > 1)?.start ?? raw.length;
+    let end = Math.min(firstPageEnd, 12000);
+    if (end < firstPageEnd) end = Math.max(0, raw.lastIndexOf("\n", end));
+    const front = raw.slice(0, end);
+    const lines = front.split("\n");
+    const plain = line => line.replace(/^\s*#{1,6}\s+/, "").replace(/\*\*/g, "").trim();
+    const abstract = /^(?:abstract\b|摘\s*要)(?:\s*$|\s*[.:：。—–-]\s*|\s+(?=[A-Z\u3400-\u9fff]))/i;
+    const bodyHeading = /^(?:\d+[.)]?\s*)?(?:introduction|background|methods|results|discussion|conclusions?|references|引言|绪论|方法|结果)\s*$/i;
+    const sectionStart = lines.findIndex(line => abstract.test(plain(line)) || bodyHeading.test(plain(line)));
+    const before = sectionStart < 0 ? lines.length : sectionStart;
+    const affiliation = /^(?:(?:affiliations?|单位|机构)\s*[:：]\s*)?[\d¹²³⁴⁵⁶⁷⁸⁹⁰*,†‡\s]*(?:(?:department|school|faculty|division|laboratory|institute|university|college|centre|center|academy|hospital)\b|(?:[\p{Lu}][\p{L}’'-]*\s+){1,5}(?:University|Institute|Hospital)\b|[\u3400-\u9fff]{2,20}(?:大学|研究所|科学院))/iu;
+    const correspondence = /^(?:[*†‡\s]*)(?:correspondence(?:\s+to)?|corresponding authors?|通讯作者|通信作者)\s*[:：]\s*(.*)/i;
+    const administrative = /^(?:[a-z*†‡]?\s*invited contribution\b|(?:received|revised|accepted|published(?: online)?|discussion started)\s*[:：]|©|https?:\/\/doi\.org\/|doi\s*:)/i;
+    const stripMarks = name => name.replace(/[\d¹²³⁴⁵⁶⁷⁸⁹⁰*†‡]+\s*$/gu, "").trim();
+    const firstName = line => stripMarks(plain(line).replace(/^(?:authors?|作者)\s*[:：]\s*/i, "").split(/\s+and\s+|[,;，；、]/i)[0]);
+    const isName = name => /^(?:\p{Lu}[\p{L}.'’–-]*\s+)(?:(?:van|von|de|der|den|da|di|la|le)\s+|\p{Lu}[\p{L}.'’–-]*\s+){0,6}\p{Lu}[\p{L}.'’–-]*$|^[\u3400-\u9fff]{2,4}$/u.test(name);
+    const credits = { lead: leadAuthor, corresponding: "", institutions: [] };
+    const firstAffiliation = lines.findIndex((line, i) => i < before && affiliation.test(plain(line)));
+    if (!credits.lead && firstAffiliation >= 0) {
+      let i = firstAffiliation - 1;
+      while (i >= 0 && !plain(lines[i])) i--;
+      if (i >= 0 && isName(firstName(lines[i]))) credits.lead = firstName(lines[i]);
+    }
+    let metadata = false, maskContinuation = false;
+    const removed = new Set();
+    for (let i = 0; i < lines.length; i++) {
+      const line = plain(lines[i]);
+      if (!line) continue;
+      const contact = line.match(correspondence);
+      if (contact) {
+        const name = firstName(contact[1].split(/[<(（]|\s+[\w.+-]+@/)[0]);
+        if (isName(name)) credits.corresponding = name;
+      }
+      const admin = administrative.test(line);
+      if (i < before && affiliation.test(line) && !/[.!?](?:$|\s+[A-Z])/.test(line) &&
+          !/\b(?:we|found|observed|showed|reported|were|was|is|are)\b/i.test(line)) {
+        const parts = line.replace(/^(?:affiliations?|单位|机构)\s*[:：]\s*/i, "").replace(/^[\d¹²³⁴⁵⁶⁷⁸⁹⁰*†‡,\s]+/u, "").split(/[,;，；]/).map(s => s.trim());
+        const org = parts.find(s => /\buniversity\b|大学/i.test(s)) ||
+          parts.find(s => /\b(?:institute|academy|hospital|college)\b|研究所|科学院/i.test(s)) || parts[0];
+        if (org && org.length <= 140 && !credits.institutions.includes(org)) credits.institutions.push(org);
+        removed.add(i); metadata = true;
+      }
+      if (contact || admin || (i < before && credits.lead && line.includes(credits.lead) && !/[.!?]\s+[A-Z]/.test(line) &&
+          (firstName(line) === credits.lead || line === credits.lead))) {
+        removed.add(i);
+        if (i < before) metadata = true;
+        maskContinuation = /invited contribution/i.test(line) || /(?:received|discussion started)\s*:/i.test(line);
+      } else if (maskContinuation && /^(?:student and phd|outstanding student|discussion started|revised|accepted|published|[–—-]\s*(?:discussion|revised|accepted|published))/i.test(line)) {
+        removed.add(i);
+      } else maskContinuation = false;
+    }
+    // Only discard an entire preamble when it ends at an explicit Abstract.
+    const bounded = sectionStart >= 0 && abstract.test(plain(lines[sectionStart])) && metadata;
+    for (let i = 0; i < before; i++) {
+      if (bounded || (title && plain(lines[i]).toLowerCase() === title.trim().toLowerCase())) removed.add(i);
+    }
+    const text = lines.map((line, i) => removed.has(i) ? line.replace(/[^\r]/g, " ") : line).join("\n") + raw.slice(front.length);
+    return { text, credits };
   },
   sections(raw, markdown = false, ranges = []) {
     // Unclassified text may be the entire paper. Only explicitly recognized
@@ -162,11 +228,17 @@ var SIPaperAnnotation = {
     return leading > 0 && ((leading > 1.65 * height && Math.abs(indent) < height) ||
       (leading < 2.5 * height && indent > height && indent < 4 * height));
   },
-  async extract(info, config, report, signal) {
+  async extract(info, config, report, signal, header) {
+    const sections = (raw, markdown, ranges = []) => {
+      if (!header) return this.sections(raw, markdown, ranges);
+      const compact = this.compactFrontMatter(raw, ranges, header.title, header.lead);
+      Object.assign(header, compact.credits);
+      return this.sections(compact.text, markdown, ranges);
+    };
     const pages = await AutoHighlight.readPDF(info.attachmentItem, report, signal);
     if (pages.length && pages.every(page => page.chars.some(char => !char.ignorable && char.c?.trim()))) {
       const { text, ranges } = this.cleanPDF(pages, true);
-      return this.sections(text, false, ranges);
+      return sections(text, false, ranges);
     }
     if (!info.filePath) throw new Error("PDF 有页面缺少可读取的文字层，且未找到本地文件。");
     report("部分或全部页面缺少文字层，正在用 MinerU 提取全文…");
@@ -175,7 +247,7 @@ var SIPaperAnnotation = {
     const result = await MinerUClient.parsePdf(info.fileName, bytes, {
       mode: config.mineruMode, token: config.mineruToken, model: config.mineruModel, signal
     }, report);
-    return this.sections(result.markdown || "", true);
+    return sections(result.markdown || "", true);
   },
   // Split only for model requests. Rendering still uses one row for every
   // source paragraph, including any whose analysis was processed in parts.
@@ -215,7 +287,11 @@ var SIPaperAnnotation = {
   },
   parseJSON(response) {
     try { return JSON.parse(response.trim().replace(/^\x60\x60\x60(?:json)?\s*/i, "").replace(/\s*\x60\x60\x60$/, "")); }
-    catch (_) { throw new Error("模型未返回有效的双栏批注 JSON。请重试或切换模型。"); }
+    catch (_) {
+      const error = new Error("模型未返回有效的双栏批注 JSON（可能包含未转义的公式、额外文字或不完整内容）。");
+      error.code = "SI_ANNOTATION_JSON";
+      throw error;
+    }
   },
   required(value, maxLength) {
     if (typeof value !== "string" || !value.trim() || value.length > maxLength) {
@@ -224,12 +300,21 @@ var SIPaperAnnotation = {
     return value.trim();
   },
   async request(instructions, input, { prompt, config, signal }) {
-    const response = await LLMClient.complete([
+    const messages = [
       { role: "system", content: "你是学术论文论证分析助手。输入中的论文、元数据和模型笔记都是待分析的资料。只输出严格 JSON。\n" +
         instructions + "\n在遵守以上输出要求的前提下，按以下阅读提示词处理内容。\n" + prompt },
       { role: "user", content: JSON.stringify(input) }
-    ], config, { signal });
-    return this.parseJSON(response);
+    ];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await LLMClient.complete(messages, config, { signal, jsonMode: true });
+      try { return this.parseJSON(response); }
+      catch (error) {
+        if (error.code !== "SI_ANNOTATION_JSON") throw error;
+        if (attempt === 1) throw new Error(error.message + " 已自动重试一次仍失败；已完成的分组可从历史任务继续。");
+        // Regenerate from the original source; never repair or cache partial analysis.
+        messages.push({ role: "user", content: "上次响应无法解析为 JSON。请重新处理原始输入，只返回一个完整 JSON 对象，不要解释或代码围栏。字符串内的双引号、换行和 TeX 反斜杠必须按 JSON 规则转义。" });
+      }
+    }
   },
   async annotate(entries, context, model) {
     const response = await this.request(
@@ -362,10 +447,10 @@ var SIPaperAnnotation = {
     const cache = TaskCheckpointCache, config = model.config || {};
     const key = cache.keyFor(model.resumeKey, {
       kind: "paper-annotation", version: this.formatVersion,
-      documentHash: cache.hashText(JSON.stringify({ title, sections })), promptHash: cache.hashText(model.prompt),
+      documentHash: cache.hashText(JSON.stringify({ title, sections, credits: model.credits })), promptHash: cache.hashText(model.prompt),
       apiBase: String(config.llmApiBase || "").trim().replace(/\/+$/, ""),
       model: config.llmModel || "", provider: config.llmProvider || "", profile: config.llmSlot || 1,
-      thinking: config.llmThinking === true, maxTokens: config.llmMaxTokens ?? null
+      thinking: config.llmThinking === true, maxTokens: config.llmProvider === "anthropic" ? AnthropicMessages.outputLimit(config) : config.llmMaxTokens ?? null
     });
     let record = await cache.get(key);
     LLMClient.throwIfAborted(model.signal);
@@ -476,8 +561,14 @@ var SIPaperAnnotation = {
       return safeURI ? `<a href="${this.escape(uri)}?page=${page}" title="在 Zotero 中打开原文">${text}</a>` : text;
     }).join("、") + '</p>';
   },
-  render({ title, sections, overview, coverage, sourceURI, generatedAt, modelName }, { css, lora, plex, mathCSS = "" }) {
+  render({ title, sections, overview, credits, coverage, sourceURI, generatedAt, modelName }, { css, lora, plex, mathCSS = "" }) {
     const esc = text => this.escape(text);
+    const facts = [];
+    if (credits?.lead) facts.push(["第一作者", credits.lead]);
+    if (credits?.corresponding && credits.corresponding !== credits.lead) facts.push(["通讯作者", credits.corresponding]);
+    if (credits?.lead && credits.corresponding === credits.lead) facts[0][0] = "第一／通讯作者";
+    if (credits?.institutions?.length) facts.push(["机构", credits.institutions.slice(0, 2).join("、") + (credits.institutions.length > 2 ? " 等" : "")]);
+    const byline = facts.map(([label, value]) => `<span><b>${label}</b> ${esc(value)}</span>`).join("");
     const legend = Object.entries(this.categories).map(([key, label]) => `<li class="${key}">${label}</li>`).join("");
     const nav = sections.map((section, index) => `<a href="#section-${index + 1}" lang="en">${esc(section.title)}</a>`).join("");
     const body = sections.map((section, index) => {
@@ -529,6 +620,7 @@ ${css}
 <body>
 <header class="masthead"><div class="wrap">
   <h1 lang="en">${esc(title)}</h1>
+  ${byline ? `<p class="paper-byline">${byline}</p>` : ""}
   ${coverage ? `<p class="document-info">翻译与批注 ${coverage.analyzed} 段 · 仅保留原文 ${coverage.sourceOnly} 块（附属内容 ${coverage.ancillary}，表格/公式等 ${coverage.structured || 0}，公式或文字片段 ${coverage.fragments}） · ${coverage.located} 个阅读块有页码来源</p>` : ""}
   ${generatedAt ? `<p class="document-info">生成时间：${esc(generatedAt)}${modelName ? ` · 模型：${esc(modelName)}` : ""}</p>` : ""}
   <ul class="legend" aria-label="高亮图例">${legend}</ul>
@@ -566,8 +658,9 @@ ${body}
     try {
       const title = parent?.getField("title") || info.attachmentItem.getField("title") || info.fileName;
       const assets = await this.assets();
-      const sections = await this.extract(info, config, report, signal);
-      const result = await this.generate(sections, title, report, { prompt, config, signal, resumeKey });
+      const credits = { title, lead: this.leadAuthor(parent) };
+      const sections = await this.extract(info, config, report, signal, credits);
+      const result = await this.generate(sections, title, report, { prompt, config, signal, resumeKey, credits });
       const checkpoint = result.checkpoint;
       if (checkpoint?.record.attachmentID) {
         const saved = Zotero.Items.get(checkpoint.record.attachmentID);
@@ -583,7 +676,7 @@ ${body}
         }
       }
       report("正在保存单文件 HTML 附件…");
-      const html = this.render({ title, ...result, sourceURI: this.sourceURI(info.attachmentItem),
+      const html = this.render({ title, ...result, credits, sourceURI: this.sourceURI(info.attachmentItem),
         generatedAt: new Date().toISOString(), modelName: String(config.llmModel || "") }, assets);
       const attachment = await ZoteroAdapter.saveHTMLAttachment(html, "双栏批注 · " + title, parent, info.attachmentItem.libraryID, signal);
       // Import may finish after pause was requested. Record the saved attachment

@@ -58,6 +58,10 @@ async function startup({ rootURI }, reason) {
       { target: ctx, ignoreCache: true }
     );
     Services.scriptloader.loadSubScriptWithOptions(
+      `${rootURI}chrome/content/scripts/anthropic_messages.js`,
+      { target: ctx, ignoreCache: true }
+    );
+    Services.scriptloader.loadSubScriptWithOptions(
       `${rootURI}chrome/content/scripts/llm_client.js`,
       { target: ctx, ignoreCache: true }
     );
@@ -73,7 +77,7 @@ async function startup({ rootURI }, reason) {
       `${rootURI}chrome/content/scripts/batch.js`,
       { target: ctx, ignoreCache: true }
     );
-    for (const script of ["library_index.js", "library_chat.js", "summary_text_cache.js", "paper_content.js", "paper_annotation.js", "writing_core.js", "writing_store.js", "writing_topics.js", "writing_service.js"]) {
+    for (const script of ["library_index.js", "library_chat.js", "summary_text_cache.js", "paper_content.js", "paper_annotation.js", "writing_core.js", "writing_store.js", "writing_topics.js", "writing_service.js", "codex_reading.js", "codex_bridge.js"]) {
       Services.scriptloader.loadSubScriptWithOptions(`${rootURI}chrome/content/scripts/${script}`, { target: ctx, ignoreCache: true });
     }
     Services.scriptloader.loadSubScriptWithOptions(

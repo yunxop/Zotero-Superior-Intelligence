@@ -189,6 +189,14 @@
       const highlight = typeField.value === "auto_highlight";
       const annotation = typeField.value === "paper_annotation";
       const paper = typeField.value === "paper_summary";
+      const copyButton = document.getElementById("si-codex-copy");
+      if (copyButton) {
+        copyButton.textContent = `复制${annotation ? " HTML" : paper ? "总结" : highlight ? "" : "表格"}提示词`;
+        for (const action of ["export", "copy", "import"]) document.getElementById(`si-codex-${action}`).disabled = highlight;
+        const preview = document.getElementById("si-codex-prompt");
+        preview.value = ""; preview.hidden = true;
+        document.getElementById("si-codex-status").textContent = highlight ? "此入口暂不支持 PDF 原文高亮，请选择总结、表格或 HTML。" : "";
+      }
       presetField.value = currentPreset;
       document.getElementById("si-prompt-preset-box").hidden = !paper;
       const preset = promptPresets.find(preset => preset.id === currentPreset);
@@ -414,7 +422,6 @@
       } catch (error) { status.textContent = app.describeError(error); }
       finally { launching = false; }
     };
-    const runBatch = () => launch("summary");
     const summarize = () => launch("summary");
 
     const renderBatchResume = () => {
@@ -436,12 +443,122 @@
       loadPrompt();
       if (queue.prompt && queue.type !== "auto_highlight") promptField.value = queue.prompt;
       window.siLoadSelection(queue.pendingIDs);
-      await runBatch();
+      launch("resume-batch");
     });
     renderBatchResume();
     const unsubscribe = app.subscribeDashboardJob(renderJob);
     window.addEventListener("unload", () => { unsubscribe(); }, { once: true });
 
+    const copyCodexText = async text => {
+      if (typeof Components !== "undefined" && Components.classes?.["@mozilla.org/widget/clipboardhelper;1"]) {
+        Components.classes["@mozilla.org/widget/clipboardhelper;1"].getService(Components.interfaces.nsIClipboardHelper).copyString(text);
+      } else await navigator.clipboard.writeText(text);
+    };
+    const bridgePanel = document.getElementById("si-codex-panel");
+    const bridgeStatus = document.getElementById("si-codex-bridge-status");
+    const bridgeFolder = document.getElementById("si-codex-bridge-folder");
+    const bridgeTasks = document.getElementById("si-codex-bridge-tasks");
+    const bridgeEnable = document.getElementById("si-codex-bridge-enable");
+    const bridgeDisable = document.getElementById("si-codex-bridge-disable");
+    const bridgeRefresh = document.getElementById("si-codex-bridge-refresh");
+    const bridgeCopy = document.getElementById("si-codex-bridge-copy");
+    const bridgeSupported = typeof app.getCodexBridgeStatus === "function" && typeof app.setCodexBridgeEnabled === "function";
+    let bridgeDisposed = false, bridgeBusy = false, bridgeEnabled = false, bridgeRows = "";
+    const bridgeControls = () => {
+      bridgeEnable.disabled = !bridgeSupported || bridgeBusy || bridgeEnabled;
+      bridgeDisable.disabled = !bridgeSupported || bridgeBusy || !bridgeEnabled;
+      bridgeRefresh.disabled = !bridgeSupported || bridgeBusy;
+      bridgeCopy.disabled = !bridgeFolder.value;
+    };
+    const renderBridge = data => {
+      if (bridgeDisposed) return;
+      bridgeEnabled = data.enabled === true;
+      bridgeFolder.value = typeof data.folder === "string" ? data.folder : "";
+      bridgeStatus.textContent = (bridgeEnabled ? "本地连接已启用。" : "本地连接已停用。") + (data.lastError ? "\n" + data.lastError : "");
+      const tasks = (Array.isArray(data.tasks) ? data.tasks : []).slice(0, 20);
+      const key = JSON.stringify(tasks.map(task => [task.taskID, task.title, task.taskType, task.status, task.error, task.storageWarning, task.result?.itemID]));
+      if (bridgeRows !== key) {
+        bridgeRows = key; bridgeTasks.replaceChildren();
+        if (!tasks.length) { const empty = html("p"); empty.textContent = "尚无阅读任务。"; bridgeTasks.append(empty); }
+        for (const task of tasks) {
+          const row = html("div"), title = html("strong"), detail = html("small");
+          row.className = "si-task-row"; row.dataset.status = task.status;
+          title.textContent = task.title || "未命名文献";
+          const type = { paper_summary: "文献总结", table_summary: "表格总结", paper_annotation: "双栏批注 HTML" }[task.taskType] || "文献阅读";
+          detail.textContent = `${{ preparing: "准备中", ready: "等待 Codex 阅读", completed: "已完成", failed: "失败" }[task.status] || "状态未知"} · ${type}`;
+          row.append(title, detail);
+          if (task.error) { const error = html("p"); error.textContent = task.error; row.append(error); }
+          if (task.storageWarning) { const warning = html("p"); warning.textContent = task.storageWarning; row.append(warning); }
+          if (task.status === "completed" && task.result?.itemID && typeof app.openCodexBridgeResult === "function") {
+            const open = html("button"); open.type = "button"; open.textContent = "打开结果";
+            open.addEventListener("click", async () => {
+              if (bridgeDisposed || open.disabled) return;
+              open.disabled = true;
+              try { await app.openCodexBridgeResult(task.taskID); }
+              catch (error) { if (!bridgeDisposed) bridgeStatus.textContent = app.describeError(error); }
+              finally { if (!bridgeDisposed) open.disabled = false; }
+            });
+            row.append(open);
+          }
+          bridgeTasks.append(row);
+        }
+      }
+      bridgeControls();
+    };
+    const refreshBridge = async enabled => {
+      if (bridgeDisposed || bridgeBusy || !bridgeSupported) return;
+      bridgeBusy = true; bridgeControls();
+      try { renderBridge(typeof enabled === "boolean" ? await app.setCodexBridgeEnabled(enabled) : await app.getCodexBridgeStatus()); }
+      catch (error) { if (!bridgeDisposed) bridgeStatus.textContent = app.describeError(error); }
+      finally { bridgeBusy = false; if (!bridgeDisposed) bridgeControls(); }
+    };
+    if (bridgeStatus && bridgeFolder && bridgeTasks && bridgeEnable && bridgeDisable && bridgeRefresh && bridgeCopy) {
+      bridgeEnable.addEventListener("click", () => refreshBridge(true));
+      bridgeDisable.addEventListener("click", () => refreshBridge(false));
+      bridgeRefresh.addEventListener("click", () => refreshBridge());
+      bridgeCopy.addEventListener("click", async () => {
+        if (!bridgeFolder.value || bridgeDisposed) return;
+        try { await copyCodexText(bridgeFolder.value); if (!bridgeDisposed) bridgeStatus.textContent = "连接目录已复制。"; }
+        catch (_) { if (!bridgeDisposed) { bridgeFolder.focus(); bridgeFolder.select(); bridgeStatus.textContent = "自动复制失败，连接目录已选中，请按 Ctrl+C 复制。"; } }
+      });
+      bridgePanel?.addEventListener("toggle", () => { if (bridgePanel.open) refreshBridge(); });
+      bridgeControls();
+      if (bridgeSupported) refreshBridge();
+      else bridgeStatus.textContent = "当前版本未提供本地连接，可继续使用下方手动导出和导入。";
+    }
+    const bridgeTimer = bridgeSupported && window.setInterval ? window.setInterval(() => {
+      if (bridgePanel?.open) refreshBridge();
+    }, 3000) : null;
+    window.addEventListener("unload", () => { bridgeDisposed = true; if (bridgeTimer != null) window.clearInterval(bridgeTimer); }, { once: true });
+
+    let codexBusy = false;
+    for (const action of ["export", "copy", "import"]) {
+      document.getElementById(`si-codex-${action}`)?.addEventListener("click", async () => {
+        const status = document.getElementById("si-codex-status");
+        const ids = pickedIDs();
+        if (codexBusy || busy) { status.textContent = "请等待当前任务完成。"; return; }
+        if (ids.length !== 1) { status.textContent = "请只勾选一篇文献或 PDF。"; return; }
+        codexBusy = true;
+        status.textContent = action !== "import" ? "正在读取本地 PDF 正文…" : "正在导入阅读结果…";
+        const type = typeField.value;
+        try {
+          const output = await app.codexReading(ids[0], action, promptField.value, type);
+          if (action === "copy") {
+            const preview = document.getElementById("si-codex-prompt");
+            preview.value = output; preview.hidden = false;
+            try {
+              await copyCodexText(output);
+              status.textContent = `已复制${app.codexTaskLabel(type)}提示词，直接粘贴到 Codex。完成后选择相同分析类型，点击“导入 Codex 结果”。`;
+            } catch (_) {
+              preview.focus(); preview.select();
+              status.textContent = "自动复制失败，提示词已显示并选中，请按 Ctrl+C 复制。";
+            }
+          } else status.textContent = output;
+        }
+        catch (error) { status.textContent = app.describeError(error); }
+        finally { codexBusy = false; }
+      });
+    }
     summaryButton.addEventListener("click", summarize);
     document.getElementById("si-job-details").addEventListener("click", () => {
       const dialog = document.getElementById("si-summary-dialog");

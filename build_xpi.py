@@ -1,5 +1,5 @@
 # input: plugin_src/ source code and static assets
-# output: dist/zotero-superior-intelligence-VERSION.xpi
+# output: dist/zotero-superior-intelligence-VERSION.xpi and companion Codex ZIP
 # pos: build and packaging pipeline for Zotero 10 extension
 
 import os
@@ -78,6 +78,16 @@ def build_plugin():
     print(f"打包文件数: {file_count}")
     print(f"文件大小: {xpi_size / 1024:.2f} KB ({xpi_size} 字节)")
     print(f"\n安装方式：打开 Zotero 10 -> 工具 -> 插件，将该 .xpi 文件拖入插件窗口。")
+
+    bundle_path = os.path.join(dist_dir, f"zotero-si-codex-{version}.zip")
+    # Explicit allowlist keeps development fixtures and local data out of releases.
+    companion_files = ["bridge/si_codex_mcp.py", "bridge/install.py",
+                       "bridge/skills/si-zotero/SKILL.md", "docs/CODEX_BRIDGE.md", "docs/CODEX_READING.md", "LICENSE"]
+    with zipfile.ZipFile(bundle_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.write(xpi_path, xpi_filename)
+        for relative in companion_files:
+            zf.write(os.path.join(base_dir, *relative.split("/")), relative)
+    print(f"Codex 联动包: {bundle_path}")
 
 if __name__ == "__main__":
     build_plugin()

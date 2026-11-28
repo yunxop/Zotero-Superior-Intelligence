@@ -27,6 +27,8 @@ const dashboardHTML = '<!doctype html><meta charset="utf-8"><style>body{margin:0
     await page.evaluate(() => {
       window.prefs = new Map([['extensions.zoteromineru.paperSummaryPrompt', '原有综合自定义提示词']]);
       window.selected = [12]; window.operations = []; window.notes = [];
+      window.bridgeState = { enabled: false, folder: 'C:\\Zotero\\si-codex-bridge', tasks: [] };
+      window.bridgeReads = 0; window.bridgeError = ''; window.bridgeOpened = '';
       window.Zotero = {
         Prefs: { get: key => prefs.get(key), set: (key, value) => prefs.set(key, value) },
         Items: { get: id => [12, 14].includes(id) ? { id, isAttachment: () => true,
@@ -34,7 +36,7 @@ const dashboardHTML = '<!doctype html><meta charset="utf-8"><style>body{margin:0
           getField: () => `Paper ${id}` } : null }, logError() {}
       };
     });
-    for (const name of ['error_utils.js', 'llm_client.js', 'paper_annotation.js', 'main.js']) await page.addScriptTag({ content: source(name) });
+    for (const name of ['error_utils.js', 'llm_client.js', 'paper_annotation.js', 'codex_reading.js', 'main.js']) await page.addScriptTag({ content: source(name) });
     await page.evaluate(() => {
       const app = Zotero.MinerUAI;
       Object.assign(app, {
@@ -42,6 +44,9 @@ const dashboardHTML = '<!doctype html><meta charset="utf-8"><style>body{margin:0
         getConfig: () => ({ llmSlot: 1, llmModel: 'test-model', llmThinking: false, llmMaxTokens: 8192 }),
         getProfiles: () => [{ name: '测试模型', model: 'test-model' }],
         getHighlightRules: () => '高亮原文规则',
+        getCodexBridgeStatus: async () => { bridgeReads++; if (bridgeError) throw Error(bridgeError); return bridgeState; },
+        setCodexBridgeEnabled: async enabled => { if (bridgeError) throw Error(bridgeError); bridgeState = { ...bridgeState, enabled }; return bridgeState; },
+        openCodexBridgeResult: async taskID => { bridgeOpened = taskID; },
         renderMarkdown: (node, text) => { node.textContent = text; },
         summarizeItem: (item, type, progress, config, prompt, { signal }) => new Promise((resolve, reject) => {
           operations.push({ itemID: item.id, type, prompt, signal, progress, resolve: markdown => resolve({ markdown, targetItem: item }), reject });
@@ -67,6 +72,10 @@ const dashboardHTML = '<!doctype html><meta charset="utf-8"><style>body{margin:0
       })();
       await frame.evaluate(() => {
         window.Zotero = parent.Zotero; window.modalOpens = 0;
+        window.bridgeTimers = new Set();
+        const startTimer = window.setInterval.bind(window), stopTimer = window.clearInterval.bind(window);
+        window.setInterval = (callback, delay) => { const id = startTimer(callback, delay); bridgeTimers.add(id); return id; };
+        window.clearInterval = id => { bridgeTimers.delete(id); stopTimer(id); };
         const show = HTMLDialogElement.prototype.showModal;
         HTMLDialogElement.prototype.showModal = function () { window.modalOpens++; return show.call(this); };
       });
@@ -76,6 +85,7 @@ const dashboardHTML = '<!doctype html><meta charset="utf-8"><style>body{margin:0
     };
     const close = async frame => {
       await frame.evaluate(() => window.dispatchEvent(new Event('unload')));
+      assert.equal(await frame.evaluate(() => bridgeTimers.size), 0, 'closing the dashboard clears bridge polling');
       await page.evaluate(name => document.querySelector(`iframe[name="${name}"]`).remove(), frame.name());
       assert.equal(await page.evaluate(() => Zotero.MinerUAI.dashboardSubscribers.size), 0);
     };
@@ -84,6 +94,39 @@ const dashboardHTML = '<!doctype html><meta charset="utf-8"><style>body{margin:0
     }, { index, markdown });
 
     let frame = await open();
+    await frame.locator('#si-codex-panel > summary').click();
+    await frame.locator('#si-codex-bridge-enable').click();
+    await frame.waitForFunction(() => document.getElementById('si-codex-bridge-status').textContent.includes('已启用'));
+    assert.equal(await frame.locator('#si-codex-bridge-folder').inputValue(), 'C:\\Zotero\\si-codex-bridge');
+    assert.equal(await frame.locator('#si-codex-bridge-folder').getAttribute('readonly'), 'readonly');
+    await page.evaluate(() => {
+      bridgeState.tasks = [
+        { taskID: 'prepared', title: '正在准备的论文', taskType: 'paper_summary', status: 'preparing' },
+        { taskID: 'ready', title: '等待读取的论文', taskType: 'table_summary', status: 'ready' },
+        { taskID: 'done', title: '<img src=x onerror=alert(1)>', taskType: 'paper_annotation', status: 'completed', result: { itemID: 31, kind: 'attachment' }, text: 'PRIVATE_PAPER_BODY' },
+        { taskID: 'failed', title: '失败论文', taskType: 'paper_summary', status: 'failed', error: '<b>本地读取失败</b>' }
+      ];
+    });
+    await frame.locator('#si-codex-bridge-refresh').click();
+    await frame.waitForFunction(() => document.querySelectorAll('#si-codex-bridge-tasks .si-task-row').length === 4);
+    assert.match(await frame.locator('#si-codex-bridge-tasks').textContent(), /准备中.*等待 Codex 阅读.*已完成.*失败/s);
+    assert.equal(await frame.locator('#si-codex-bridge-tasks img, #si-codex-bridge-tasks b').count(), 0, 'task text is never interpreted as markup');
+    assert.doesNotMatch(await frame.locator('#si-codex-bridge-tasks').textContent(), /PRIVATE_PAPER_BODY/);
+    await frame.locator('#si-codex-bridge-tasks').getByRole('button', { name: '打开结果' }).click();
+    assert.equal(await page.evaluate(() => bridgeOpened), 'done');
+    await page.evaluate(() => { bridgeError = '无法读取连接目录'; });
+    await frame.locator('#si-codex-bridge-refresh').click();
+    await frame.waitForFunction(() => document.getElementById('si-codex-bridge-status').textContent.includes('无法读取'));
+    assert.equal(await frame.locator('#si-codex-bridge-refresh').isDisabled(), false);
+    await page.evaluate(() => { bridgeError = ''; });
+    await frame.locator('#si-codex-bridge-disable').click();
+    await frame.waitForFunction(() => document.getElementById('si-codex-bridge-status').textContent.includes('已停用'));
+    assert.equal(await page.evaluate(() => bridgeState.enabled), false);
+    if (process.env.SI_UI_SCREENSHOT) {
+      fs.mkdirSync(path.dirname(process.env.SI_UI_SCREENSHOT), { recursive: true });
+      await frame.locator('#si-codex-panel').screenshot({ path: process.env.SI_UI_SCREENSHOT });
+    }
+    await frame.locator('#si-codex-panel > summary').click();
     assert.equal(await frame.locator('#si-summary-dialog').evaluate(node => node.open), false);
     assert.deepEqual(await frame.locator('#si-prompt-preset option').evaluateAll(options => options.map(option => option.value)), ['general', 'mechanism', 'methods', 'critical']);
     assert.equal(await frame.locator('#si-summary-prompt').inputValue(), '原有综合自定义提示词');

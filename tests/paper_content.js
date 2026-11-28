@@ -26,9 +26,9 @@ $$
 \int_0^1 x^2\,dx = \frac{1}{3}
 $$
 
-<table onclick="alert(1)"><caption>Observed data</caption><tr><th rowspan="2">Group</th><th colspan="2">Temperature</th></tr>
-<tr><td>Mean</td><td>Units</td></tr><tr><td>Control</td><td>0.33</td><td>°C decade<sup>−1</sup></td></tr>
-<tr><td>&lt;img src=x onerror=alert(1)&gt;</td><td>$x^2$</td><td><script>alert(1)</script></td></tr></table>
+<table onclick="alert(1)"><caption>Observed data</caption><thead onclick="alert(1)"><tr><th rowspan="2">Group</th><th colspan="2">Temperature</th></tr>
+<tr><th>Mean</th><th>Units</th></tr></thead><tbody><tr><td>Control</td><td>0.33 &plusmn; 0.12</td><td>&deg;C decade<sup>&minus;1</sup></td></tr>
+<tr><td>&lt;img src=x onerror=alert(1)&gt;</td><td>$x^2$</td><td><script>alert(1)</script></td></tr></tbody><tfoot><tr><td colspan="3">Concentration: 12 &micro;g m<sup>&minus;3</sup></td></tr></tfoot></table>
 
 ![Figure 1](https://example.invalid/figure.png)
 
@@ -46,6 +46,8 @@ PRINT_REFERENCE_SENTINEL Smith 2026. This source must survive printing.
 | Jones | 2025 |
 `;
   const sections = core.sections(source, true);
+  assert.equal(content.entities('12 &plusmn; 3 &micro;g &minus; &times; &alpha; &Alpha; &#177; &#x2212;'), '12 ± 3 µg − × α Α ± −');
+  assert.equal(content.entities('&amp;lt; &UnknownEntity; &ALpha;'), '&lt; &UnknownEntity; &ALpha;', 'decode once and preserve unknown/case-mismatched names without a DOM');
   assert.deepEqual(Array.from(sections[0].blocks), ['text', 'table', 'equation', 'html-table', 'figure']);
   assert.equal(sections[1].paragraphs[0], 'The measured temperature increased while evidence-based estimates retained their conditions. Soft hyphen: microclimate.');
   assert.match(sections[1].rawParagraphs[0], /tem-\nperature/);
@@ -110,6 +112,33 @@ PRINT_REFERENCE_SENTINEL Smith 2026. This source must survive printing.
     const requests = [], errors = [];
     page.on('request', request => { if (/^https?:/.test(request.url())) requests.push(request.url()); });
     page.on('pageerror', error => errors.push(error.message));
+    // Exercise both browser-native and Zotero bootstrap (no global document or
+    // DOMParser) paths against a real parser, including multi-codepoint names.
+    const decoded = await page.evaluate(script => {
+      const parsedTokens = [];
+      class EntityParser extends DOMParser {
+        parseFromString(value, type) {
+          if (!/^<!doctype html><body>&[a-z][a-z0-9]*;$/i.test(value)) throw Error('Entity decoder attempted to parse source markup');
+          parsedTokens.push(value);
+          return super.parseFromString(value, type);
+        }
+      }
+      const create = new Function('DOMParser', 'document', 'Zotero', script + ';return SIPaperContent;');
+      const native = create(EntityParser, undefined, undefined);
+      const bootstrap = create(undefined, undefined, { getMainWindow: () => ({ DOMParser: EntityParser }) });
+      const sample = '&aacute; &Aacute; &NotEqualTilde; &CounterClockwiseContourIntegral; &ALpha; &UnknownEntity; &amp;lt;';
+      return {
+        native: native.entities(sample), bootstrap: bootstrap.entities(sample), parsedTokens,
+        safeHTML: bootstrap.cellHTML('&lt;img src="https://example.invalid/entity.png" onerror="alert(1)"&gt; &NotEqualTilde;')
+      };
+    }, read('scripts/paper_content.js'));
+    assert.equal(decoded.native, 'á Á ≂̸ ∳ &ALpha; &UnknownEntity; &lt;');
+    assert.equal(decoded.bootstrap, decoded.native);
+    assert.ok(decoded.parsedTokens.some(token => token.endsWith('&NotEqualTilde;')));
+    assert.doesNotMatch(decoded.safeHTML, /<img\b/);
+    await page.setContent(`<div>${decoded.safeHTML}</div>`);
+    assert.equal(await page.locator('img').count(), 0);
+    assert.match(await page.locator('div').textContent(), /<img src="https:\/\/example.invalid\/entity.png"/);
     await page.setContent(html);
     await page.evaluate(() => document.fonts.ready);
     assert.equal(await page.locator('.source-table table').count(), 4, 'screen and print have separate reference table copies');
@@ -119,7 +148,13 @@ PRINT_REFERENCE_SENTINEL Smith 2026. This source must survive printing.
     assert.match(await page.locator('.source-table').first().textContent(), /a\|b/);
     assert.equal(await page.locator('.source-table').first().locator('code').textContent(), 'a|b');
     assert.equal(await page.locator('th[rowspan="2"]').count(), 1);
-    assert.equal(await page.locator('td sup').textContent(), '−1');
+    const htmlTable = page.locator('.source-table').nth(1);
+    assert.equal(await htmlTable.locator('thead tr').count(), 2);
+    assert.equal(await htmlTable.locator('tbody tr').count(), 2);
+    assert.equal(await htmlTable.locator('tfoot tr').count(), 1);
+    assert.match(await htmlTable.textContent(), /0.33 ± 0.12/);
+    assert.match(await htmlTable.textContent(), /12 µg m−3/);
+    assert.equal(await htmlTable.locator('tbody td sup').textContent(), '−1');
     assert.ok(await page.locator('.katex').count() >= 5);
     assert.equal(await page.locator('.si-math-error').count(), 0);
     assert.ok(await page.evaluate(() => [...document.fonts].filter(font => font.family.startsWith('KaTeX') && font.status === 'loaded').length > 0));
@@ -146,6 +181,19 @@ PRINT_REFERENCE_SENTINEL Smith 2026. This source must survive printing.
     await page.setContent(printHTML);
     await page.evaluate(() => document.fonts.ready);
     await page.pdf({ path: path.join(output, 'paper-content-long-table.pdf'), format: 'A4', printBackground: true });
+    const longHTMLTable = '<table><thead><tr><th>HTML_HEADER_SENTINEL</th><th>Value</th></tr></thead><tbody>' +
+      Array.from({ length: 100 }, (_, i) => `<tr><td>HTML_ROW_${String(i).padStart(3, '0')}</td><td>${i} &plusmn; 1</td></tr>`).join('') +
+      '</tbody><tfoot><tr><td colspan="2">HTML_FOOTER_SENTINEL</td></tr></tfoot></table>';
+    const printHTMLTable = core.render({ title: 'HTML table print regression', overview,
+      sections: [{ title: 'Results', paragraphs: [[{ text: longHTMLTable, block: 'html-table', reason: '表格（保留原始数据）' }]] }] }, assets);
+    fs.writeFileSync(path.join(output, 'paper-content-long-html-table.html'), printHTMLTable);
+    await page.setContent(printHTMLTable);
+    await page.evaluate(() => document.fonts.ready);
+    assert.equal(await page.locator('thead').evaluate(node => getComputedStyle(node).display), 'table-header-group');
+    assert.equal(await page.locator('tfoot').evaluate(node => getComputedStyle(node).display), 'table-footer-group');
+    assert.equal(await page.locator('tbody tr').count(), 100);
+    const printed = await page.pdf({ path: path.join(output, 'paper-content-long-html-table.pdf'), format: 'A4', printBackground: true });
+    assert.ok((printed.toString('latin1').match(/\/Type\s*\/Page\b/g) || []).length > 1, 'HTML header/footer fixture must actually span printed pages');
     assert.deepEqual(requests, []);
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }

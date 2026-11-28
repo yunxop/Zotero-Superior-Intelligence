@@ -16,6 +16,7 @@ const source = name => fs.readFileSync('plugin_src/chrome/content/scripts/' + na
   const pdf = { id: 12, parentID: 3, parentItemID: 3, libraryID: 1, isAttachment: () => true, attachmentFilename: 'supplement.pdf', getField: () => 'Attachment title' };
   const Zotero = { Prefs: { get: key => prefs.get(key), set: (key, value) => { writes++; prefs.set(key, value); } }, Items: { get: id => id === 12 ? pdf : parent }, logError() {} };
   const ctx = vm.createContext({ ...clock, AbortController, Zotero, console });
+  vm.runInContext(source('error_utils.js'), ctx);
   vm.runInContext(source('main.js'), ctx);
   const app = ctx.ZoteroMinerUAI;
   const values = [], updater = app.createUIUpdater(value => values.push(value));
@@ -32,7 +33,7 @@ const source = name => fs.readFileSync('plugin_src/chrome/content/scripts/' + na
   app.getSelectedItemIDs = () => [12];
   app.getSummaryPrompt = () => 'prompt'; app.saveSummaryPrompt = () => {};
   let emit, release, savedResult;
-  ctx.SummaryTextCache = { get: async () => ({ text: 'paper text', cached: false }) };
+  ctx.SummaryTextCache = { readPDF: async () => ({ text: 'paper text', cached: false }) };
   ctx.ZoteroAdapter = { getPdfAttachment: async () => ({ attachmentItem: pdf, parentItem: parent, filePath: 'paper.pdf', fileName: 'supplement.pdf' }) };
   ctx.LLMClient = { analyzePaper: async (_text, _type, _config, stream) => { emit = stream; return new Promise(resolve => { release = resolve; }); } };
   app.saveSummary = async result => { savedResult = result; return { id: 30 }; };
@@ -42,7 +43,10 @@ const source = name => fs.readFileSync('plugin_src/chrome/content/scripts/' + na
     append(...children) { this.children.push(...children); }, replaceChildren() { this.replacements++; this.children = []; },
     addEventListener(name, callback) { this.listeners[name] = callback; }, setAttribute() {}, showModal() { this.open = true; }, close() { this.open = false; } });
   const doc = { getElementById(id) { if (!nodes.has(id)) nodes.set(id, node()); return nodes.get(id); }, createElementNS: node };
-  const win = { closed: false, addEventListener(name, callback) { handlers.set(name, callback); } };
+  const win = { closed: false, addEventListener(name, callback) {
+    const previous = handlers.get(name);
+    handlers.set(name, previous ? () => { previous(); callback(); } : callback);
+  } };
   vm.runInNewContext(source('dashboard.js'), { ...clock, window: win, document: doc, Zotero });
   handlers.get('load')();
   assert.equal(nodes.get('mineru-selected-item').textContent, 'supplement.pdf');

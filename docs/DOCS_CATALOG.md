@@ -23,6 +23,11 @@
 
 ## 新增使用说明
 
+- [2.3.0 更新说明](RELEASE_2.3.0.md)涵盖作者与机构显示、连接测试提示、Anthropic 本地代理和 Codex 阅读连接器。
+
+- [CODEX_BRIDGE.md](CODEX_BRIDGE.md)：本地 MCP、阅读 skill、连接安装器、任务状态及七个工具的使用方式。
+- [CODEX_READING.md](CODEX_READING.md)：手动复制提示词与导出/导入 Codex 阅读结果。
+
 - [RELEASE_2.2.0.md](RELEASE_2.2.0.md)：双栏批注 HTML 续跑、来源定位、表格与公式排版及打印改进。
 - [HTML_REVIEW_2.1.0_2026-11-11.md](HTML_REVIEW_2.1.0_2026-11-11.md)：2.1.0 HTML 审查结果、两轮修复与验证记录。
 - [TASK_CONTROLS.md](TASK_CONTROLS.md)：思考与 Token 设置保存、对话笔记保护、原生公式、任务暂停和跨重启续跑。

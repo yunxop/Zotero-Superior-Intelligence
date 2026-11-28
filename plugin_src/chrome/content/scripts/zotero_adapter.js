@@ -97,12 +97,18 @@ var ZoteroAdapter = {
    * @param {string} title 笔记标题
    * @param {string} markdownContent Markdown 内容
    */
-  async createChildNote(targetItem, title, markdownContent) {
+  async createChildNote(targetItem, title, markdownContent, { signal, tags = [], itemKey } = {}) {
     if (!targetItem) return;
 
     const htmlContent = MarkdownRenderer.toNoteHTML ? MarkdownRenderer.toNoteHTML(markdownContent) : MarkdownRenderer.toHTML(markdownContent);
 
     const noteItem = new Zotero.Item("note");
+    noteItem.libraryID = targetItem.libraryID;
+    if (itemKey) {
+      noteItem.key = itemKey;
+      await noteItem.loadPrimaryData();
+      if (noteItem.id) throw new Error("预留的笔记编号已被使用，请重新导入。");
+    }
     if (targetItem.isAttachment?.()) {
       if (targetItem.parentItemID) {
         noteItem.parentID = targetItem.parentItemID;
@@ -112,14 +118,15 @@ var ZoteroAdapter = {
     } else {
       noteItem.parentID = targetItem.id;
     }
-    noteItem.libraryID = targetItem.libraryID;
     noteItem.setNote(`<h2>${MarkdownRenderer.escape(title)}</h2><hr/>${htmlContent}`);
+    for (const tag of tags) noteItem.addTag(tag);
+    if (signal?.aborted) { const error = new Error("任务已取消。"); error.name = "AbortError"; throw error; }
     await noteItem.saveTx();
 
     return noteItem;
   },
 
-  async saveHTMLAttachment(html, title, parent, libraryID, signal) {
+  async saveHTMLAttachment(html, title, parent, libraryID, signal, fileBaseName = "paper-annotation") {
     const file = Zotero.getTempDirectory().clone();
     file.append("si-paper-annotation.html");
     file.createUnique(Components.interfaces.nsIFile.NORMAL_FILE_TYPE, 0o600);
@@ -128,7 +135,7 @@ var ZoteroAdapter = {
       LLMClient.throwIfAborted(signal);
       return await Zotero.Attachments.importFromFile({
         file, title, libraryID, parentItemID: parent?.id,
-        fileBaseName: "paper-annotation", contentType: "text/html", charset: "utf-8"
+        fileBaseName, contentType: "text/html", charset: "utf-8"
       });
     } finally {
       try { await IOUtils.remove(file.path, { ignoreAbsent: true }); }

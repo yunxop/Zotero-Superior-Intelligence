@@ -18,6 +18,19 @@ assert.equal(describe(circular), '底层组件未提供错误详情');
 assert.doesNotMatch(describe(new Error('Authorization Bearer secret sk-test123')), /secret|sk-test123/);
 
 (async () => {
+  let requests = 0;
+  context.fetch = async () => { requests++; return { ok: false, status: 402,
+    text: async () => JSON.stringify({ error: { message: 'Insufficient Balance (request_id: private-id)' } }) }; };
+  await assert.rejects(context.LLMClient.complete([], { llmApiBase: 'http://localhost:1234', llmModel: 'fixture' }), error => {
+    assert.match(error.message, /余额或额度不足/);
+    assert.match(error.message, /继续任务/);
+    assert.doesNotMatch(error.message, /private-id|\{"error"/);
+    return error.status === 402;
+  });
+  assert.equal(requests, 1, 'billing failures must not retry');
+  assert.match(context.LLMClient.responseError(429, 'Insufficient quota').message, /余额或额度不足/);
+  assert.match(context.LLMClient.responseError(401, '').message, /API Key/);
+  assert.match(context.LLMClient.responseError(503, '').message, /稍后/);
   // Exercise the actual bootstrap -> serialized response -> dashboard boundary.
   const api = context.AutoHighlight;
   api._run = async (_item, _config, report) => { report('正在筛选科研原句：第 2 / 3 组…'); throw new Error(''); };

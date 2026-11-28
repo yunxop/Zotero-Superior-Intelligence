@@ -58,7 +58,10 @@ function openView(f) {
   const node = () => ({ value: '', textContent: '', children: [], listeners: {}, dataset: {}, style: {}, open: false,
     append(...children) { this.children.push(...children); }, replaceChildren() { this.children = []; this.textContent = ''; },
     addEventListener(name, callback) { this.listeners[name] = callback; }, setAttribute() {}, showModal() { this.open = true; }, close() { this.open = false; } });
-  const window = { closed: false, addEventListener(name, callback) { listeners.set(name, callback); } };
+  const window = { closed: false, addEventListener(name, callback) {
+    const previous = listeners.get(name);
+    listeners.set(name, previous ? () => { previous(); callback(); } : callback);
+  } };
   const document = { getElementById(id) {
     assert.equal(window.closed, false, 'background work must never access a closed document');
     if (!nodes.has(id)) nodes.set(id, node()); return nodes.get(id);
@@ -128,6 +131,25 @@ function openView(f) {
   assert.equal(f.app.getSummaryTasks().totals.completed, 3);
   view = openView(f);
   assert.equal(view.nodes.get('mineru-dashboard-result').children.length, 2); view.close();
+
+  const resumed = fixture();
+  resumed.start([12, 13]);
+  await until(() => resumed.operations.length === 1);
+  resumed.operations[0].resolve('First paper');
+  await until(() => resumed.operations.length === 2);
+  resumed.app.cancelDashboardJob(resumed.app.dashboardJob.snapshot.id);
+  await resumed.app.dashboardRun;
+  const resumeView = openView(resumed);
+  resumeView.click('si-batch-resume');
+  await until(() => resumed.operations.length === 3);
+  assert.equal(resumed.app.dashboardJob.snapshot.kind, 'batch');
+  assert.equal(resumed.operations[2].item.id, 13);
+  resumed.operations[2].resolve('Last paper');
+  await resumed.app.dashboardRun;
+  assert.equal(resumed.app.getBatchQueue().pendingIDs.length, 0);
+  assert.equal(resumeView.nodes.get('si-batch-resume').hidden, true);
+  assert.equal(resumed.notes.length, 2);
+  resumeView.close();
 
   // A completed batch preview is reused while later documents stream; the
   // results area must not repeatedly parse all earlier Markdown answers.

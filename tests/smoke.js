@@ -57,14 +57,14 @@ async function main() {
     elements.set(id, value);
     return value;
   }
-  ["mineru-mode-agent", "mineru-mode-precise", "mineru-mode-current", "mineru-status-box",
+  ["mineru-mode-agent", "mineru-mode-precise", "mineru-mode-current", "mineru-status-box", "si-model-status",
     "mineruToken", "mineruModel", "llmSlot", "llmProfileName", "llmApiBase", "llmApiKey", "llmModel", "llmProvider",
     "mineru-preset-deepseek", "mineru-preset-ollama", "mineru-preset-openai",
     "mineru-preset-qwen", "mineru-preset-siliconflow",
     "mineru-btn-test-mineru", "mineru-btn-test-llm", "mineru-link-mineru", "mineru-link-deepseek",
     "si-save-profile", "si-usage-total", "si-usage-today", "si-usage-year-total", "si-usage-requests", "si-usage-cache", "si-usage-cache-fill",
     "si-usage-breakdown", "si-usage-calendar", "si-usage-detail", "si-usage-months", "si-usage-monthly", "si-usage-profile", "si-usage-year",
-    "autoGenerateNote", "autoTag"
+    "llmAnthropicMaxTokens", "si-anthropic-options", "autoGenerateNote", "autoTag"
   ].forEach(element);
   let paneInserted = false;
   const prefs = new Map([["extensions.zoteromineru.mineruMode", "agent"]]);
@@ -112,9 +112,16 @@ async function main() {
   elements.get("llmApiKey").value = "test-key";
   elements.get("llmModel").value = "deepseek-flash";
   elements.get("si-save-profile").fire("click");
-  assert.match(elements.get("mineru-status-box").textContent, /已保存/);
+  assert.match(elements.get("si-model-status").textContent, /已保存/);
   await elements.get("mineru-btn-test-llm").fire("click");
-  assert.match(elements.get("mineru-status-box").textContent, /连接成功/);
+  assert.match(elements.get("si-model-status").textContent, /连接成功/);
+  const modelTest = context.Zotero.MinerUAI.testLLM;
+  context.Zotero.MinerUAI.testLLM = async () => { throw new Error('HTTP 401'); };
+  await elements.get("mineru-btn-test-llm").fire("click");
+  assert.match(elements.get("si-model-status").textContent, /连接失败.*HTTP 401/);
+  assert.doesNotMatch(elements.get("mineru-status-box").textContent || "", /HTTP 401/);
+  context.Zotero.MinerUAI.testLLM = modelTest;
+
   assert.equal(Object.values(context.LLMUsage.read())[0].total, 6);
   assert.match(elements.get("si-usage-total").textContent, /6 Token/);
   assert.ok(elements.get("si-usage-calendar").children.length >= 365);
@@ -137,6 +144,26 @@ async function main() {
   assert.equal(context.Zotero.MinerUAI.activeProfile(), 8);
   elements.get("llmSlot").value = "1";
   elements.get("llmSlot").fire("change");
+  elements.get("llmSlot").value = "7";
+  elements.get("llmSlot").fire("change");
+  elements.get("llmProvider").value = "anthropic";
+  elements.get("llmProvider").fire("change");
+  assert.equal(elements.get("llmApiBase").value, "https://api.anthropic.com");
+  assert.equal(elements.get("si-anthropic-options").hidden, false);
+  assert.equal(elements.get("llmAnthropicMaxTokens").value, "4096");
+  elements.get("llmApiBase").value = "http://127.0.0.1:15721";
+  elements.get("llmApiKey").value = "local-placeholder";
+  elements.get("llmModel").value = "proxy-alias";
+  elements.get("llmAnthropicMaxTokens").value = "2048";
+  elements.get("llmAnthropicMaxTokens").fire("change");
+  assert.equal(context.Zotero.MinerUAI.getConfig().anthropicMaxTokens, 2048);
+  elements.get("llmSlot").value = "1";
+  elements.get("llmSlot").fire("change");
+  assert.equal(elements.get("si-anthropic-options").hidden, true);
+  const claude = context.Zotero.MinerUAI.getProfiles()[6];
+  assert.equal(claude.model, "proxy-alias");
+  assert.equal(claude.apiKey, "local-placeholder");
+  assert.equal(claude.apiBase, "http://127.0.0.1:15721");
   const sse = [
     'data: {"choices":[{"delta":{"content":"你好"}}]}',
     'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}',
@@ -179,7 +206,7 @@ async function main() {
   assert.equal(elements.get("llmApiKey").value, "");
   assert.equal(context.Zotero.MinerUAI.getConfig().llmApiBase,
     "https://dashscope.aliyuncs.com/compatible-mode/v1");
-  context.Zotero.PDFWorker = { getFullText: async () => ({ text: "研究方法与结果正文" }) };
+  context.Zotero.PDFWorker = { getFullText: async () => ({ text: "研究方法与结果正文", totalPages: 1 }) };
   context.ZoteroAdapter.getPdfAttachment = async () => ({
     attachmentItem: { id: 8 }, parentItem: parent, fileName: "paper.pdf", filePath: "paper.pdf"
   });
@@ -206,6 +233,13 @@ async function main() {
   const interruptedID = context.Zotero.MinerUAI.startSummaryTask({ title: "Other", promptType: "paper_summary", profileSlot: 1 });
   context.Zotero.MinerUAI.recoverSummaryTasks();
   assert.equal(context.Zotero.MinerUAI.getSummaryTasks().items.find((item) => item.id === interruptedID).status, "interrupted");
+  context.Zotero.PDFWorker.getFullText = async () => ({ text: "摘要\f\f结论", totalPages: 3 });
+  context.LLMClient.analyzePaper = async (_text, _type, _config, _stream, prompt) => {
+    assert.match(prompt, /第 2 页未提取到文字/);
+    return "部分正文的总结";
+  };
+  const partialSummary = await context.Zotero.MinerUAI.summarizeItem(parent, "table_summary");
+  assert.match(partialSummary.markdown, /^> PDF 第 2 页未提取到文字/);
   context.LLMClient.analyzePaper = originalAnalyze;
   const originalComplete = context.LLMClient.complete;
   const segmentCalls = [];

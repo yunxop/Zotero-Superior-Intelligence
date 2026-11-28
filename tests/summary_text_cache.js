@@ -17,5 +17,25 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('nod
  mtime++;await assert.rejects(()=>cache.get(info,config,async()=>''),/未提取/);
  await cache.get(info,config,extract);assert.equal(calls,6);
  cache.maxEntries=2;mtime++;await cache.get(info,config,extract);assert.equal(cache.entries.size,2);
+
+ const mixed = { text: 'abstract\f  \fresults', totalPages: 3 };
+ let reads = 0, ocr = 0;
+ ctx.Zotero.PDFWorker = { getFullText: async () => { reads++; return mixed; } };
+ ctx.ZoteroAdapter = { readFileBinary: async () => new Uint8Array() };
+ ctx.MinerUClient = { parsePdf: async () => { ocr++; return { markdown: 'OCR text' }; } };
+ const read = () => cache.readPDF(info,config,()=>{});
+ mtime++;
+ const partial = await read();
+ assert.match(partial.warning,/第 2 页/);
+ assert.equal((await read()).warning,partial.warning);
+ assert.equal(reads,1);
+ mtime++; mixed.text = 'middle page';
+ assert.match((await read()).warning,/共 2 页/);
+ mtime++; mixed.text = 'first\fsecond\fthird';
+ assert.equal((await read()).warning,'');
+ assert.equal(ocr,0);
+ mtime++; mixed.text = '   ';
+ assert.equal((await read()).method,'mineru');
+ assert.equal(ocr,1);
  console.log('summary text cache passed: reuse, mtime/size invalidation, concurrent extraction, failure recovery, empty text rejection and eviction');
 })().catch(e=>{console.error(e);process.exitCode=1;});

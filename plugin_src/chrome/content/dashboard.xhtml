@@ -136,6 +136,30 @@
         <html:button id="si-summary" type="button">生成并保存到文献笔记</html:button>
         <html:button id="si-batch-resume" type="button" hidden="hidden">继续批处理</html:button>
       </html:div>
+      <html:details id="si-codex-panel">
+        <html:summary>通过 Codex 阅读（不调用另配的模型 API）</html:summary>
+        <html:section aria-labelledby="si-codex-bridge-heading">
+          <html:h3 id="si-codex-bridge-heading">连接 Codex</html:h3>
+          <html:p>一次连接后可在 Codex 直接读取当前所选论文并保存结果。Zotero 需保持运行。</html:p>
+          <html:div class="mineru-actions">
+            <html:button id="si-codex-bridge-enable" type="button">启用本地连接</html:button>
+            <html:button id="si-codex-bridge-disable" type="button" disabled="disabled">停用连接</html:button>
+            <html:button id="si-codex-bridge-refresh" type="button">刷新状态</html:button>
+          </html:div>
+          <html:label for="si-codex-bridge-folder">连接目录</html:label>
+          <html:input id="si-codex-bridge-folder" type="text" readonly="readonly" style="width:100%;box-sizing:border-box"/>
+          <html:button id="si-codex-bridge-copy" type="button" disabled="disabled">复制连接目录</html:button>
+          <html:p id="si-codex-bridge-status" style="white-space:pre-wrap;overflow-wrap:anywhere" aria-live="polite">正在检查本地连接…</html:p>
+          <html:h4>最近阅读任务</html:h4>
+          <html:div id="si-codex-bridge-tasks" class="si-task-list" aria-live="polite"></html:div>
+        </html:section>
+        <html:p>跟随上方分析类型：文献总结、表格总结或双栏批注 HTML。勾选一篇文献，点击“复制提示词”会自动导出正文，粘贴到 Codex 完成后再导入。扫描版请先完成本地 OCR。</html:p>
+        <html:button id="si-codex-export" type="button">导出给 Codex 阅读</html:button>
+        <html:button id="si-codex-copy" type="button">复制提示词</html:button>
+        <html:button id="si-codex-import" type="button">导入 Codex 结果</html:button>
+        <html:textarea id="si-codex-prompt" aria-label="可复制的 Codex 提示词" readonly="readonly" hidden="hidden" style="width:100%;min-height:160px"></html:textarea>
+        <html:p id="si-codex-status" style="white-space:pre-wrap;overflow-wrap:anywhere;user-select:text" aria-live="polite"></html:p>
+      </html:details>
       <html:div id="mineru-dashboard-result" aria-live="polite"></html:div>
     </html:section>
     <html:section id="si-panel-tasks" class="mineru-card si-task-panel" role="tabpanel" aria-labelledby="si-tab-tasks" hidden="hidden">

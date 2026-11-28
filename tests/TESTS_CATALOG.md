@@ -39,7 +39,13 @@
 - `ui_performance.js`：千次流式片段合并、任务历史节点复用、完成刷新、附件续跑以及直接提取暂停与关闭后保存。
 - `paper_annotation.js`：原文与高亮校验、双栏/窄屏布局、离线字体、页码链接、OCR 页码缺失提示与不完整响应保护。
 - `paper_annotation_resume.js`：无标题/全大写正文、跨页来源、跨运行时的分组/总览续跑、缓存身份失效、取消与存储失败、附件复用与缺失文件重建。
-- `paper_content.js`：Markdown/HTML 表格及合并单元格、额外数据列、离线公式/字体、源文本隔离、断词与跨页来源、窄屏表格滚动、折叠参考文献和长表格的实际 PDF 打印产物。
+- `paper_content.js`：Markdown/HTML 表格及合并单元格、科学符号实体、额外数据列、离线公式/字体、源文本隔离、断词与跨页来源、窄屏表格滚动、折叠参考文献，以及 HTML 长表格跨页重复表头的实际 PDF 打印检查。
+- `codex_reading.js`：本地导出导入、请求身份校验、独立 PDF 的 HTML 附件归属、空白页提示与原始页码保留、全扫描 PDF 拦截、权限和重复导入保护。
+- `codex_bridge.js`：连接生命周期、文件队列、任务恢复、分页、结果版本、容量和停用保护。
+- `codex_bridge_integration.js`：真实 Python stdio MCP 到插件 JS 的文件传输、选择限制、来源校验、权限、Zotero 笔记适配器、重复/修订结果与停用；使用合成正文与隔离条目。
+- `codex_mcp.py`：MCP 协议、参数、心跳、请求响应、错误和取消；Python 标准库运行。
+- `codex_install.py`：安装预览、保留原配置、重复安装及注册失败回滚。
+- `annotation_json.js`：JSON 输出模式、公式转义恢复、有限重试、额度错误和取消传播。
 
 阅读器与文献库 UI 回归同时检查流式合并、取消后的迟到更新，以及最终回答与引文按钮完整性。
 
@@ -55,10 +61,13 @@ npm run test:all
 
 # 或单项运行冒烟测试
 node tests/smoke.js
+
+# Codex 联动（需要 Python 3.11+）
+npm run test:codex
 ```
 
 ## 科研写作知识库（1.2.0）
 
-`writing_knowledge.js`：原文核验、SQLite、去重审核、Voyage 与批处理/导出。`writing_ui.js`：浏览器交互、审核编辑、定位与布局。
+`writing_knowledge.js`：原文核验、SQLite、去重审核、Voyage 与批处理/导出，以及自动生成笔记的 AI 来源标签。`library.js` 同时验证历史写作笔记的 AI 分类与旧索引重建。`writing_ui.js`：浏览器交互、审核编辑、定位与布局。
 
 2.0.0：`writing_topics.js` 验证旧版迁移、事务回滚、固定 ID、归档/回收站、合并/移动、历史和分页；浏览器测试扩展到主题编辑、合并、恢复和窄屏布局。

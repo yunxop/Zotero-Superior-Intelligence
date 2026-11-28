@@ -70,7 +70,7 @@
 
   function initPrefPane() {
     if (initialized || !document.getElementById("zotero-prefpane-mineru") || !Zotero.MinerUAI) return;
-    const required = ["llmSlot", "llmProfileName", "llmProvider", "llmApiBase", "llmApiKey", "llmModel", "si-usage-calendar", "si-usage-year"];
+    const required = ["llmSlot", "llmProfileName", "llmProvider", "llmApiBase", "llmApiKey", "llmModel", "llmAnthropicMaxTokens", "si-anthropic-options", "si-usage-calendar", "si-usage-year"];
     if (required.some((id) => !document.getElementById(id))) return;
     initialized = true;
     const doc = document;
@@ -112,7 +112,11 @@
     const baseField = doc.getElementById("llmApiBase");
     const keyField = doc.getElementById("llmApiKey");
     const llmModelField = doc.getElementById("llmModel");
+    const capField = doc.getElementById("llmAnthropicMaxTokens");
+    const protocolOptions = doc.getElementById("si-anthropic-options");
+    const showProtocolOptions = () => { protocolOptions.hidden = providerField.value !== "anthropic"; };
     const presets = {
+      anthropic: { base: "https://api.anthropic.com", model: "claude-sonnet-4-6" },
       deepseek: { base: "https://api.deepseek.com/v1", model: "deepseek-flash" },
       openai: { base: "https://api.openai.com/v1", model: "gpt-4o-mini" },
       qwen: { base: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus" },
@@ -132,16 +136,19 @@
       });
       slotField.value = String(currentSlot);
     };
+    let modelTest = 0;
+    const showModelStatus = (message, type, reveal = false) => showStatus(message, type, "si-model-status", reveal);
     const saveProfile = () => {
       if (loading) return;
       app.saveProfile(currentSlot, {
         name: nameField.value,
         provider: providerField.value, apiBase: baseField.value,
-        apiKey: keyField.value, model: llmModelField.value
+        apiKey: keyField.value, model: llmModelField.value, anthropicMaxTokens: Number(capField.value)
       });
       renderProfileList();
     };
     const loadProfile = (slot) => {
+      modelTest++;
       loading = true;
       currentSlot = slot;
       const profile = app.getProfiles()[slot - 1];
@@ -150,6 +157,8 @@
       baseField.value = profile.apiBase;
       keyField.value = profile.apiKey;
       llmModelField.value = profile.model;
+      capField.value = String(profile.anthropicMaxTokens ?? 4096);
+      showProtocolOptions();
       loading = false;
       renderProfileList();
     };
@@ -159,7 +168,7 @@
       saveProfile();
       app.setActiveProfile(nextSlot);
       loadProfile(app.activeProfile());
-      showStatus(`已切换到 ${nameField.value}。`, "info");
+      showModelStatus(`已切换到 ${nameField.value}。`, "info");
     });
     for (const field of [nameField, baseField, keyField, llmModelField]) {
       field.addEventListener("input", saveProfile);
@@ -167,9 +176,19 @@
     }
     doc.getElementById("si-save-profile").addEventListener("click", () => {
       saveProfile();
-      showStatus(`配置 ${currentSlot} 已保存。`, "success");
+      showModelStatus(`配置 ${currentSlot} 已保存。`, "success");
+    });
+    capField.addEventListener("change", () => {
+      if (!Number.isSafeInteger(Number(capField.value)) || Number(capField.value) < 1) {
+        capField.value = String(app.getProfiles()[currentSlot - 1].anthropicMaxTokens ?? 4096);
+        showModelStatus("Max Tokens 必须是正整数。", "error");
+        return;
+      }
+      saveProfile();
     });
     const applyPreset = (provider) => {
+      providerField.value = provider;
+      showProtocolOptions();
       const preset = presets[provider];
       if (!preset) { saveProfile(); return; }
       if (app.getProfiles()[currentSlot - 1].provider !== provider) keyField.value = "";
@@ -177,7 +196,7 @@
       baseField.value = preset.base;
       llmModelField.value = preset.model;
       saveProfile();
-      showStatus(`配置 ${currentSlot} 已选 ${provider}；请核对模型名称并填写对应的 API Key。`, "success");
+      showModelStatus(`配置 ${currentSlot} 已选 ${provider}；请核对模型名称并填写对应的 API Key。`, "success");
     };
     providerField.addEventListener("change", () => applyPreset(providerField.value));
     for (const provider of Object.keys(presets)) {
@@ -354,7 +373,7 @@
     const btnTestMinerU = doc.getElementById("mineru-btn-test-mineru");
     if (btnTestMinerU) {
       btnTestMinerU.addEventListener("click", async () => {
-        showStatus("正在检测 MinerU 服务器连接与通道状态...", "info");
+        showStatus("正在检测 MinerU 服务器连接与通道状态...", "info", "mineru-status-box", true);
         try {
           const mode = getMode();
           const tokenField = doc.getElementById("mineruToken");
@@ -419,13 +438,14 @@
     if (btnTestLLM) {
       btnTestLLM.addEventListener("click", async () => {
         saveProfile();
-        showStatus(`正在测试配置 ${currentSlot} [${llmModelField.value.trim()}]…`, "info");
+        const request = ++modelTest, slot = currentSlot, model = llmModelField.value.trim();
+        showModelStatus(`正在测试配置 ${slot} [${model}]…`, "info", true);
         try {
           const reply = await app.testLLM();
-          showStatus(`✅ 配置 ${currentSlot} 连接成功：${reply.trim().slice(0, 80)}`, "success");
+          if (request === modelTest) showModelStatus(`配置 ${slot} [${model}] 连接成功：${reply.trim().slice(0, 80)}`, "success");
           renderUsage();
         } catch (err) {
-          showStatus("❌ 大模型测试失败：" + err.message, "error");
+          if (request === modelTest) showModelStatus(`配置 ${slot} [${model}] 连接失败：${err.message}`, "error");
         }
       });
     }
@@ -450,11 +470,12 @@
     }
   }
 
-  function showStatus(msg, type) {
-    const box = document.getElementById("mineru-status-box");
+  function showStatus(msg, type, id = "mineru-status-box", reveal = false) {
+    const box = document.getElementById(id);
     if (!box) return;
     box.textContent = msg;
     box.style.display = "block";
+    if (reveal) box.scrollIntoView?.({ block: "nearest" });
     if (type === "success") {
       box.style.background = "#dcfce7";
       box.style.color = "#15803d";

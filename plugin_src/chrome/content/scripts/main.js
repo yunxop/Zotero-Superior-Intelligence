@@ -51,6 +51,10 @@ var ZoteroMinerUAI = {
     // 等待 Zotero 核心完全就绪
     await Zotero.initializationPromise;
     this.recoverSummaryTasks();
+    if (typeof SICodexBridge !== "undefined" && Zotero.Prefs.get("extensions.zoteromineru.codexBridgeEnabled", true)) {
+      try { await this.setCodexBridgeEnabled(true); }
+      catch (error) { Zotero.logError(error); }
+    }
 
     // The former DeepSeek default model name was retired in 2026.
     if (Zotero.Prefs.get("extensions.zoteromineru.llmProvider", true) === "deepseek" &&
@@ -262,6 +266,7 @@ var ZoteroMinerUAI = {
     return defaults.map((item, index) => {
       const value = Array.isArray(saved) && saved[index] && typeof saved[index] === "object" ? saved[index] : item;
       return {
+        ...(value.provider === "anthropic" && { anthropicMaxTokens: value.anthropicMaxTokens ?? 4096 }),
         name: String(value.name || `配置 ${index + 1}`),
         provider: String(value.provider || "custom"),
         apiBase: String(value.apiBase || ""),
@@ -286,6 +291,7 @@ var ZoteroMinerUAI = {
     if (index < 0 || index > 7) throw new Error("无效的模型配置编号。");
     const profiles = this.getProfiles();
     profiles[index] = {
+      ...(profile.provider === "anthropic" && { anthropicMaxTokens: profile.anthropicMaxTokens ?? 4096 }),
       name: String(profile.name || `配置 ${slot}`).trim().slice(0, 40),
       provider: String(profile.provider || "custom"),
       apiBase: String(profile.apiBase || "").trim(),
@@ -386,7 +392,13 @@ var ZoteroMinerUAI = {
     const input = JSON.parse(inputJSON);
     const ids = [...new Set((input.ids || []).filter(id => Number.isInteger(id) && id > 0))];
     if (!ids.length) throw new Error("请先在文献列表中选择条目。");
-    if (!["summary", "extract"].includes(input.kind)) throw new Error("不支持的任务类型。");
+    if (!["summary", "extract", "resume-batch"].includes(input.kind)) throw new Error("不支持的任务类型。");
+    if (input.kind === "resume-batch") {
+      const queue = this.getBatchQueue();
+      if (queue?.type !== input.type || JSON.stringify(queue.pendingIDs) !== JSON.stringify(ids)) {
+        throw new Error("待处理队列已变化，请刷新后再继续批处理。");
+      }
+    }
     if (input.kind !== "extract" && !["paper_summary", "table_summary", "auto_highlight", "paper_annotation"].includes(input.type)) throw new Error("不支持的任务类型。");
     const annotation = input.kind === "summary" && input.type === "paper_annotation";
     if (annotation && ids.length !== 1) throw new Error("双栏批注每次处理一篇，请只勾选一篇文献或一个 PDF。");
@@ -397,7 +409,8 @@ var ZoteroMinerUAI = {
       if (!input.prompt.trim()) throw new Error("提示词不能为空。");
     }
     if (input.kind === "extract") ids.splice(1);
-    const kind = input.kind === "extract" ? "extract" : annotation ? "annotation" : ids.length > 1 ? "batch" : "single";
+    const batch = input.kind === "resume-batch" || ids.length > 1;
+    const kind = input.kind === "extract" ? "extract" : annotation ? "annotation" : batch ? "batch" : "single";
     const id = `dashboard-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const job = { snapshot: { id, kind, ids, type: input.type, promptPreset: input.promptPreset, status: "running", cancelling: false,
       title: annotation ? "正在生成双栏批注 HTML" : kind === "extract" ? "正在提取 PDF 正文" : kind === "batch" ? "正在批量处理文献" : input.type === "auto_highlight" ? "正在标记文献" : "正在生成总结",
@@ -680,6 +693,36 @@ var ZoteroMinerUAI = {
     finally { if (!options.signal) this.finishTask(id); }
   },
 
+  codexTaskLabel(type) { return SICodexReading.codexTaskLabel(type); },
+  codexReading(...args) { return SICodexReading.codexReading(...args); },
+  prepareCodexSource(...args) { return SICodexReading.prepareCodexSource(...args); },
+  codexPassages(source) { return SICodexReading.codexPassages(source); },
+  importCodexPacket(...args) { return SICodexReading.importCodexPacket(...args); },
+  async getCodexBridgeStatus() {
+    if (typeof SICodexBridge === "undefined") throw new Error("当前安装包缺少 Codex 连接组件，请重新安装。");
+    this._codexBridgeInit ||= SICodexBridge.init(this).catch(error => { this._codexBridgeInit = null; throw error; });
+    await this._codexBridgeInit;
+    return SICodexBridge.status();
+  },
+  async setCodexBridgeEnabled(enabled) {
+    if (enabled && this.shuttingDown) throw new Error("插件正在关闭，无法启用 Codex 连接。");
+    await this.getCodexBridgeStatus();
+    if (enabled) await SICodexBridge.start(); else await SICodexBridge.stop();
+    Zotero.Prefs.set("extensions.zoteromineru.codexBridgeEnabled", !!enabled, true);
+    return SICodexBridge.status();
+  },
+  async openCodexBridgeResult(taskID) {
+    await this.getCodexBridgeStatus();
+    const task = SICodexBridge.tasks.get(SICodexBridge._id(taskID));
+    const receipt = task?.receipt || task?.versions?.at(-1)?.receipt;
+    const item = receipt?.itemID && Zotero.Items.get(receipt.itemID);
+    if (!item || item.deleted) throw new Error("结果已被删除或尚未保存。");
+    const win = Zotero.getMainWindow();
+    if (!win?.ZoteroPane) throw new Error("请先打开 Zotero 主窗口。");
+    await win.ZoteroPane.selectItem(item.id);
+    win.focus();
+    if (receipt.kind === "html") await win.ZoteroPane.viewAttachment(item.id);
+  },
   renderMarkdown(container, markdown) { MarkdownRenderer.render(container, markdown); },
 
   async saveSummary(result, { signal, promptPreset = result?.promptPreset || "general" } = {}) {
@@ -724,6 +767,7 @@ var ZoteroMinerUAI = {
       mineruModel: Zotero.Prefs.get("extensions.zoteromineru.mineruModel", true) === "pipeline" ? "pipeline" : "vlm",
       mineruToken: Zotero.Prefs.get("extensions.zoteromineru.mineruToken", true) || "",
       llmSlot: slot,
+      ...(profile.provider === "anthropic" && { anthropicMaxTokens: profile.anthropicMaxTokens }),
       llmProvider: profile.provider,
       llmApiBase: profile.apiBase,
       llmApiKey: profile.apiKey,
@@ -747,22 +791,7 @@ var ZoteroMinerUAI = {
     const title = targetItem.getField?.("title") || info.fileName;
     onProgress(`正在处理 PDF：${info.fileName || info.attachmentItem.attachmentFilename || info.attachmentItem.id}`);
     const extractionStarted = Date.now();
-    const extracted = await SummaryTextCache.get(info, config, async () => {
-      onProgress("正在读取 PDF 正文…");
-      let text = "";
-      try { text = (await Zotero.PDFWorker.getFullText(info.attachmentItem.id, null))?.text || ""; }
-      catch (_error) { /* Fall back to OCR for scanned PDFs. */ }
-      this.checkTaskSignal(options.signal);
-      if (!text.trim()) {
-        if (!info.filePath) throw new Error("此 PDF 没有可读取的本地文件。");
-        onProgress("正在使用 MinerU 提取扫描版 PDF（含上传与服务端排队）…");
-        const bytes = await ZoteroAdapter.readFileBinary(info.filePath);
-        const parsed = await MinerUClient.parsePdf(info.fileName, bytes,
-          { mode: config.mineruMode, token: config.mineruToken, model: config.mineruModel, signal: options.signal }, onProgress);
-        text = parsed.markdown || "";
-      }
-      return text;
-    }, onProgress, { signal: options.signal });
+    const extracted = await SummaryTextCache.readPDF(info, config, onProgress, options);
     this.checkTaskSignal(options.signal);
     const extractionMs = Date.now() - extractionStarted;
     const chunks = Math.ceil(extracted.text.length / 45000);
@@ -774,7 +803,7 @@ var ZoteroMinerUAI = {
     try {
       result = await LLMClient.analyzePaper(extracted.text, promptType, config, (_delta, full) => {
         progress.push(`AI 正在生成总结（已生成 ${full.length} 字符）…`);
-      }, prompt, message => { progress.flush(); onProgress(message); }, () => { incomplete = true; }, {
+      }, extracted.warning ? prompt + "\n\n正文覆盖范围：" + extracted.warning : prompt, message => { progress.flush(); onProgress(message); }, () => { incomplete = true; }, {
         ...options, resumeKey: `summary:${info.attachmentItem.libraryID}:${info.attachmentItem.key || info.attachmentItem.id}:${promptType}`,
         onCheckpoint: state => { checkpointKey = state.cacheKey; options.onCheckpoint?.(state); }
       });
@@ -782,7 +811,8 @@ var ZoteroMinerUAI = {
     } finally { progress.cancel(); }
     this.checkTaskSignal(options.signal);
     const timings = { extractionMs, modelMs: Date.now() - modelStarted, cached: extracted.cached, chunks };
-    return { markdown: result, title, targetItem, promptType, promptPreset, timings, incomplete, checkpointKey };
+    const markdown = extracted.warning ? "> " + extracted.warning + "\n\n" + result : result;
+    return { markdown, title, targetItem, promptType, promptPreset, timings, incomplete, checkpointKey };
   },
 
   /**
@@ -915,6 +945,7 @@ var ZoteroMinerUAI = {
    */
   async destroy() {
     this.shuttingDown = true;
+    if (typeof SICodexBridge !== "undefined") await SICodexBridge.stop();
     this.dashboardSubscribers.clear();
     for (const controller of this.taskControllers.values()) controller.abort();
     this.taskControllers.clear();

@@ -1,6 +1,8 @@
 # 发布分发产物目录（Distribution & Artifacts Catalog）
 
 本目录负责存放由 `build_xpi.py` 自动化打包构建生成的 Zotero 扩展安装包（`.xpi`）。
+
+当前 2.3.0 构建输出 `zotero-superior-intelligence-2.3.0.xpi`，以及包含插件、MCP 连接器、安装器、阅读 skill 和使用说明的 `zotero-si-codex-2.3.0.zip`。本地构建不表示已上传 GitHub Release；下方 1.x 条目为历史记录。
 输入为经过测试与验证的 `plugin_src/` 核心源码及静态资产。
 输出为可直接拖拽至 Zotero 10.0.x 安装的经过 ZIP 压缩的扩展安装包。
 

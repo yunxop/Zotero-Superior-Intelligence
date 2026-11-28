@@ -21,3 +21,4 @@ pref("extensions.zoteromineru.paperSummaryPrompt", "");
 pref("extensions.zoteromineru.tableSummaryPrompt", "");
 pref("extensions.zoteromineru.autoGenerateNote", true);
 pref("extensions.zoteromineru.autoTag", true);
+pref("extensions.zoteromineru.codexBridgeEnabled", false);

@@ -1,6 +1,6 @@
 // Local metadata/annotation index. This module never opens attachments or full text.
 var SILibraryIndex = {
-  version: 2, libraries: new Map(), dirty: new Map(), dirtySeq: 0, observer: null, syncing: null,
+  version: 3, libraries: new Map(), dirty: new Map(), dirtySeq: 0, observer: null, syncing: null,
   init() {
     if (this.observer !== null) return;
     this.observer = Zotero.Notifier.registerObserver({ notify: (_event, type, ids) => {
@@ -126,7 +126,10 @@ var SILibraryIndex = {
     for (const item of children) {
       if (item.isNote()) {
         const text = this.plain(item.getNote());
-        const ai = item.getTags().some(t => t.tag === 'SI AI') || /^(未完成 · )?(AI |AI阅读|文献总结|表格总结|SI 文献库)/.test(item.getNoteTitle?.() || '');
+        const title = item.getNoteTitle?.() || '';
+        // Older writing notes predate the SI AI tag, including the original untitled-topic format.
+        const ai = item.getTags().some(t => t.tag === 'SI AI') || /^(未完成 · )?(AI |AI阅读|文献总结|表格总结|SI 文献库)/.test(title)
+          || /^科研写作知识库(?:\s*·|$)/.test(title);
         push(item, ai ? 'aiNote' : 'note', text);
       } else if (item.isAnnotation()) {
         const tags = item.getTags().map(t => t.tag);

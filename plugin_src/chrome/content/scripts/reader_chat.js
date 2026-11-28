@@ -377,22 +377,24 @@ var ReaderChat = {
       const updates = Zotero.MinerUAI.createUIUpdater(paint);
       pendingUpdate = updates;
       try {
-        const fullText = await this.getPdfText(attachment, (message) => { if (live && generation === state.generation) status.textContent = message; }, { signal: controller.signal });
+        let coverage = "";
+        const fullText = await this.getPdfText(attachment, (message) => { if (live && generation === state.generation) status.textContent = message; }, { signal: controller.signal, onCoverage: warning => { coverage = warning; } });
         if (controller.signal.aborted) { const error = new Error("回答已暂停。"); error.name = "AbortError"; throw error; }
         const context = this.selectContext(fullText, question);
         if (live) status.textContent = "正在等待模型回答…";
         const answer = await LLMClient.chatWithPdf(
-          context,
+          coverage ? coverage + "\n\n" + context : context,
           [...state.history, { role: "user", content: question }],
           { ...Zotero.MinerUAI.getConfig("reader"), llmThinking: thinking, llmMaxTokens: Number(outputLimit.value) },
           (_delta, full) => {
             if (generation !== state.generation || controller.signal.aborted) return;
-            updates.push(full);
+            updates.push(coverage ? "> " + coverage + "\n\n" + full : full);
           }, { signal: controller.signal }
         );
         if (generation !== state.generation || controller.signal.aborted) return;
-        updates.cancel(); paint(answer);
-        const assistantEntry = { role: "assistant", content: answer };
+        const content = coverage ? "> " + coverage + "\n\n" + answer : answer;
+        updates.cancel(); paint(content);
+        const assistantEntry = { role: "assistant", content };
         state.history.push({ role: "user", content: question }, assistantEntry);
         answerHandle.attachHistory(assistantEntry);
         if (live) status.textContent = "回答完成";
@@ -460,29 +462,12 @@ var ReaderChat = {
     body.append(style, root);
   },
 
-  async getPdfText(attachment, report, { signal } = {}) {
-    const check = () => { if (signal?.aborted) { const error = new Error("回答已暂停。"); error.name = "AbortError"; throw error; } };
-    check();
-    const config = Zotero.MinerUAI.getConfig("reader");
+  async getPdfText(attachment, report, { signal, onCoverage } = {}) {
     const info = await ZoteroAdapter.getPdfAttachment(attachment);
-    const extract = async () => {
-      report("正在提取 PDF 正文…");
-      let text = "";
-      try { text = (await Zotero.PDFWorker.getFullText(attachment.id, null))?.text || ""; }
-      catch (error) { if (signal?.aborted) throw error; }
-      check();
-      if (text.trim()) return text;
-      if (!info?.filePath) throw new Error("当前 PDF 没有可读取的本地文件。");
-      report("未找到可复制文字，正在使用 MinerU 解析扫描版 PDF…");
-      const bytes = await ZoteroAdapter.readFileBinary(info.filePath); check();
-      const parsed = await MinerUClient.parsePdf(info.fileName, bytes,
-        { mode: config.mineruMode, token: config.mineruToken, model: config.mineruModel, signal }, report);
-      if (!parsed?.markdown?.trim()) throw new Error("PDF 和 MinerU 均未提取到正文。");
-      return parsed.markdown;
-    };
-    const text = info && typeof SummaryTextCache !== "undefined"
-      ? (await SummaryTextCache.get(info, config, extract, report, { signal })).text : await extract();
-    check(); return text;
+    if (!info?.attachmentItem) throw new Error("找不到可读取的 PDF 附件。");
+    const source = await SummaryTextCache.readPDF(info, Zotero.MinerUAI.getConfig("reader"), report, { signal });
+    onCoverage?.(source.warning);
+    return source.text;
   },
 
   selectContext(text, question) {

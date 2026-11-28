@@ -9,13 +9,15 @@ async function run(fail = false, highlight = false, batch = false, incomplete = 
       append(...children) { this.children.push(...children); },
       replaceChildren() { this.children = []; }, dataset: {}, style: {},
       addEventListener(name, fn) { this.listeners[name] = fn; }, setAttribute() {},
-      showModal() { this.open = true; }, close() { this.open = false; }
+      showModal() { this.open = true; }, close() { this.open = false; }, focus() {}, select() { this.selected = true; }
     };
   }
   const doc = { getElementById(id) { if (!nodes.has(id)) nodes.set(id, node()); return nodes.get(id); }, createElementNS: node };
   let load, release, located, tracked, saved, lastUpdate;
+  const unload = [], intervals = new Map(); let nextTimer = 1;
   const Zotero = { Prefs: { get() {}, set() {} }, Items: { get: id => id ? ({ id, getField: () => 'Paper' }) : null }, logError() {} };
   const background = vm.createContext({ AbortController, Zotero, setTimeout, clearTimeout });
+  vm.runInContext(fs.readFileSync('plugin_src/chrome/content/scripts/codex_reading.js', 'utf8'), background);
   vm.runInContext(fs.readFileSync('plugin_src/chrome/content/scripts/main.js', 'utf8'), background);
   const app = background.ZoteroMinerUAI;
   Object.assign(app, {
@@ -39,10 +41,68 @@ async function run(fail = false, highlight = false, batch = false, incomplete = 
     summarizeItem: async (_item, _type, progress) => { progress('正在分析全文第 1 / 2 段…'); await new Promise(resolve => { release = resolve; }); if (fail) throw new Error('测试失败'); return { markdown: '总结', incomplete }; },
     renderMarkdown() {}, saveSummary: async result => { saved=result;return { id: 9 }; }, locateSummaryTask: async (task) => { located = task.itemID; }
   });
+  let copied, clipboardFails = false;
+  app.codexReading = async (_id, action, prompt, type) => `${action}:${type}:${prompt}`;
+  let bridge = { enabled: false, folder: 'C:\\Zotero\\si-codex-bridge', tasks: [] }, bridgeError, bridgeOpened, bridgeReads = 0;
+  app.getCodexBridgeStatus = async () => { bridgeReads++; if (bridgeError) throw Error(bridgeError); return bridge; };
+  app.setCodexBridgeEnabled = async enabled => { if (bridgeError) throw Error(bridgeError); bridge = { ...bridge, enabled }; return bridge; };
+  app.openCodexBridgeResult = async taskID => { bridgeOpened = taskID; };
   vm.runInNewContext(fs.readFileSync('plugin_src/chrome/content/scripts/dashboard.js', 'utf8'), {
-    window: { addEventListener(name, fn) { if (name === 'load') load = fn; } }, document: doc, Zotero
+    navigator: { clipboard: { writeText: async text => { if (clipboardFails) throw Error('denied'); copied = text; } } },
+    window: { addEventListener(name, fn) { if (name === 'load') load = fn; if (name === 'unload') unload.push(fn); },
+      setInterval(fn, delay) { assert.equal(delay, 3000); const id = nextTimer++; intervals.set(id, fn); return id; },
+      clearInterval(id) { intervals.delete(id); } }, document: doc, Zotero
   });
   load();
+  await new Promise(resolve => setImmediate(resolve));
+  if (!fail && !highlight && !batch && !incomplete) {
+    assert.match(nodes.get('si-codex-bridge-status').textContent, /已停用/);
+    await nodes.get('si-codex-bridge-enable').listeners.click();
+    assert.equal(bridge.enabled, true); assert.equal(nodes.get('si-codex-bridge-enable').disabled, true);
+    await nodes.get('si-codex-bridge-copy').listeners.click(); assert.equal(copied, bridge.folder);
+    clipboardFails = true; await nodes.get('si-codex-bridge-copy').listeners.click(); clipboardFails = false;
+    assert.equal(nodes.get('si-codex-bridge-folder').selected, true);
+    assert.match(nodes.get('si-codex-bridge-status').textContent, /Ctrl\+C/);
+    bridge.tasks = ['preparing', 'ready', 'completed', 'failed'].map((state, i) => ({ taskID: 'bridge-' + i,
+      title: '<img onerror=alert(1)>', taskType: 'paper_summary', status: state, error: state === 'failed' ? '读取失败' : '',
+      result: state === 'completed' ? { itemID: 91, kind: 'note' } : null, text: 'PRIVATE_SOURCE' }));
+    await nodes.get('si-codex-bridge-refresh').listeners.click();
+    const rows = nodes.get('si-codex-bridge-tasks').children;
+    assert.equal(rows.length, 4); assert.match(rows[0].children[1].textContent, /准备中/);
+    assert.match(rows[1].children[1].textContent, /等待 Codex/);
+    assert.equal(rows[0].children[0].textContent, '<img onerror=alert(1)>');
+    assert.equal(rows[3].children[2].textContent, '读取失败');
+    await rows[2].children[2].listeners.click(); assert.equal(bridgeOpened, 'bridge-2');
+    bridge.tasks[2].storageWarning = '结果已保存，但回执写入失败';
+    await nodes.get('si-codex-bridge-refresh').listeners.click();
+    assert.equal(nodes.get('si-codex-bridge-tasks').children[2].children[2].textContent, bridge.tasks[2].storageWarning);
+    bridgeError = '本地目录不可写'; await nodes.get('si-codex-bridge-disable').listeners.click();
+    assert.equal(bridge.enabled, true); assert.match(nodes.get('si-codex-bridge-status').textContent, /目录不可写/);
+    bridgeError = null; await nodes.get('si-codex-bridge-disable').listeners.click(); assert.equal(bridge.enabled, false);
+    const reads = bridgeReads;
+    for (const poll of intervals.values()) poll(); await Promise.resolve();
+    assert.equal(bridgeReads, reads, 'collapsed panel does not poll');
+    nodes.get('si-codex-panel').open = true;
+    for (const poll of intervals.values()) poll(); await new Promise(resolve => setImmediate(resolve));
+    assert.equal(bridgeReads, reads + 1, 'expanded panel polls');
+  }
+  if (!batch) {
+    for (const type of ['paper_summary', 'table_summary', 'paper_annotation']) {
+      nodes.get('si-summary-type').value = type;
+      nodes.get('si-summary-type').listeners.change();
+      nodes.get('si-summary-prompt').value = '我的阅读要求';
+      await nodes.get('si-codex-copy').listeners.click();
+      assert.equal(copied, `copy:${type}:我的阅读要求`);
+      assert.match(nodes.get('si-codex-status').textContent, /已复制/);
+    }
+    clipboardFails = true;
+    await nodes.get('si-codex-copy').listeners.click();
+    assert.match(nodes.get('si-codex-status').textContent, /Ctrl\+C/);
+    assert.equal(nodes.get('si-codex-prompt').selected, true);
+    nodes.get('si-summary-type').value = 'paper_summary';
+    nodes.get('si-summary-type').listeners.change();
+    assert.equal(nodes.get('si-codex-prompt').hidden, true);
+  }
   if (highlight) {
     nodes.get('si-summary-type').value = 'auto_highlight';
     nodes.get('si-summary-type').listeners.change();
@@ -70,6 +130,7 @@ async function run(fail = false, highlight = false, batch = false, incomplete = 
     assert.equal(nodes.get('si-batch-stop').hidden, true);
     assert.equal(nodes.get('si-selection-refresh').disabled, false);
     assert.equal(nodes.get('si-summary').disabled, false);
+    for (const fn of unload) fn(); assert.equal(intervals.size, 0, 'unload clears polling');
     return;
   }
   nodes.get('si-summary').listeners.click();
@@ -93,5 +154,8 @@ async function run(fail = false, highlight = false, batch = false, incomplete = 
   assert.doesNotMatch(nodes.get('si-summary-dialog-hint').textContent, /继续运行/);
   if (highlight && fail) assert.match(nodes.get('si-summary-progress').textContent, /失败阶段：正在核对原文\n原因：底层组件未提供错误详情/);
   if (highlight && !fail) assert.match(nodes.get('mineru-dashboard-result').children[0].textContent, /已添加 1 条高亮/);
+  const readsBeforeUnload = bridgeReads;
+  for (const fn of unload) fn(); assert.equal(intervals.size, 0, 'unload clears polling');
+  await nodes.get('si-codex-bridge-refresh').listeners.click(); assert.equal(bridgeReads, readsBeforeUnload, 'disposed view does not refresh');
 }
 (async () => { await run(); await run(true); await run(false, true); await run(true, true); await run(false, false, true); await run(true, false, true); await run(false,false,false,true); console.log('dashboard interaction tests passed'); })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -2,6 +2,7 @@ const assert = require('node:assert/strict'), fs = require('node:fs'), vm = requ
 const prefs = new Map();
 const load = () => {
  const ctx = vm.createContext({ AbortController, Zotero: { Prefs: { get: key => prefs.get(key), set: (key,value) => prefs.set(key,value) } } });
+ vm.runInContext(fs.readFileSync('plugin_src/chrome/content/scripts/error_utils.js','utf8'),ctx);
  vm.runInContext(fs.readFileSync('plugin_src/chrome/content/scripts/main.js','utf8'),ctx);
  return ctx.ZoteroMinerUAI;
 };

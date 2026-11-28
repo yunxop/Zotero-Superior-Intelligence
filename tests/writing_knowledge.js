@@ -82,16 +82,20 @@ const { DatabaseSync } = require('node:sqlite');
   // Note reruns update the same note and escape model-provided markup.
   const notes = new Map(); let nextNote = 100;
   context.Zotero.Item = class {
-    constructor() { this.id = nextNote++; }
+    constructor() { this.id = nextNote++; this.tags = new Set(); }
     isNote() { return true; }
     setNote(html) { this.html = html; }
+    addTag(tag) { this.tags.add(tag); }
     async saveTx() { notes.set(this.id,this); }
   };
   context.Zotero.Items.get = id => notes.get(id) || {id};
   const parent = {id:2,libraryID:1,isRegularItem:()=>true};
   const noteRecords = await store.records(); noteRecords[0].details.explanation = '<script>unsafe</script>';
   const firstNote = await service.saveNote(parent,noteRecords,'paper-topic');
+  assert.ok(notes.get(firstNote).tags.has('SI AI'),'new writing notes must be classified as AI-generated');
+  notes.get(firstNote).tags.clear(); // A pre-existing writing note may not yet carry the tag.
   assert.equal(await service.saveNote(parent,noteRecords,'paper-topic'),firstNote);
+  assert.ok(notes.get(firstNote).tags.has('SI AI'),'updating legacy writing notes must also add the AI tag');
   assert.equal(notes.size,1); assert.ok(!notes.get(firstNote).html.includes('<script>'));
   assert.match(notes.get(firstNote).html,/&lt;script&gt;/);
   // Semantic run caches document vectors; a second run only embeds the query.

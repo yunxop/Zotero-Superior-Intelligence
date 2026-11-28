@@ -19,6 +19,8 @@
 | `chrome/content/scripts/zotero_adapter.js` | Zotero 适配器 | 读取文献条目 PDF 物理路径、创建子笔记、自动打标签、弹窗通知 | Zotero 内部 API | 笔记、标签与条目状态更新 |
 | `chrome/content/scripts/llm_client.js` | 大模型通信客户端 | 针对提取的学术 Markdown 文献进行流式精读、长文证据提取合并与超时保护 | Markdown 文本 + 用户提问 | 实时流式学术洞见与结构化分析 |
 | `chrome/content/scripts/main.js` | 插件核心调度主程序 | 统一调度各子模块，向主界面和 PDF 阅读器注入右键菜单与操作按钮 | 用户界面交互触发 | 触发解析、总结与高亮任务 |
+| `chrome/content/scripts/codex_reading.js` | Codex 阅读 | 准备正文快照、校验阅读结果、保存笔记与 HTML、恢复手动导入回执 | 阅读任务、结果 JSON | 正文分段与 Zotero 条目 |
+| `chrome/content/scripts/codex_bridge.js` | Codex 本地连接 | 启停连接、JSON 请求队列、任务持久化、正文分页与结果版本回执 | MCP 请求、当前选中的 PDF | 可校验的阅读任务和 Zotero 保存结果 |
 | `chrome/content/scripts/dashboard.js` | 科研工作台交互控制器 | 文献选区自动同步、单篇/批量任务派发、Markdown 结果实时渲染展示 | 用户交互输入与文献选区 | 任务进度与总结结果展示 |
 | `chrome/content/dashboard.xhtml` | 科研工作台界面 | 提供文献选择清单、提示词编辑、模型切换、任务历史与结果展示窗口 | 用户交互操作 | 独立工作台 UI 界面 |
 | `chrome/content/scripts/batch.js` | 批量处理控制器 | 串行队列调度器，支持单篇容错、结果聚合、中途安全停止与状态反馈 | 选中文献 ID 列表 | 批量任务状态流与聚合结果 |

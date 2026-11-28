@@ -118,6 +118,9 @@ var SILibraryChat = {
       const profile = Zotero.MinerUAI.getProfiles()[slot - 1];
       if (!profile) throw new Error('请选择有效模型配置。');
       const config = { llmSlot: slot, llmProvider: profile.provider, llmApiBase: profile.apiBase, llmApiKey: profile.apiKey, llmModel: profile.model, llmThinking: payload.thinking === true, llmMaxTokens: Number(payload.maxTokens || 8192) };
+      if (profile.provider === "anthropic") {
+        config.llmMaxTokens = AnthropicMessages.outputLimit({ ...config, anthropicMaxTokens: profile.anthropicMaxTokens });
+      }
       const call = async (messages, stream = false) => {
         check();
         const answer = await LLMClient.complete(messages, config, { signal: controller.signal, stream, allowPartial: true, onIncomplete: () => { incomplete = true; },

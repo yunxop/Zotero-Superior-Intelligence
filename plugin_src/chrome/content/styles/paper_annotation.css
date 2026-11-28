@@ -16,6 +16,8 @@ body { margin: 0; background: var(--paper); color: var(--ink); font: 1rem/1.65 v
 .wrap { width: min(100% - 2.5rem, 73rem); margin-inline: auto; }
 .masthead { padding: clamp(2rem, 6vw, 4.5rem) 0 1.75rem; background: var(--navy); color: #fffaf0; }
 h1 { max-width: 27ch; margin: 0; font: 600 clamp(1.85rem, 4vw, 3.65rem)/1.16 var(--body); }
+.paper-byline { display: flex; flex-wrap: wrap; gap: .15rem 1.25rem; margin: .55rem 0 0; font-size: .92rem; }
+.paper-byline b { font-weight: 600; }
 .document-info { margin: .8rem 0 0; font-size: .85rem; }
 .source-info { margin: 0 0 .45rem; color: var(--muted); font: .8rem/1.6 var(--ui); }
 .source-info a { color: var(--navy); text-underline-offset: .15em; }

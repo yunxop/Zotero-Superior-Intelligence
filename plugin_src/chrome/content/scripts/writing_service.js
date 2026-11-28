@@ -204,6 +204,7 @@ var SIWriting = {
     note.setNote(`<h2>科研写作知识库 · ${escape(topic)}</h2>` + records.map(r => `<h3>${escape(r.kind)} · ${escape(r.section)} · ${escape(r.status)}</h3><blockquote>${escape(r.quote)}</blockquote>` +
       Object.entries(r.details).filter(([,v]) => v).map(([k,v]) => `<h4>${escape(labels[k] || k)}</h4><p>${escape(v)}</p>`).join("") +
       `<p>来源：${escape(r.source.title)} · 主题：${escape(topic)}</p><p>DOI：${escape(r.source.doi)} · 页 ${escape(r.source.pageLabel)} · 价值 ${r.valueScore}/100</p><p><a href="${escape(r.source.uri)}">打开 PDF 原文</a></p><p>记录 ${r.id}（最新审核状态请查看知识库）</p>`).join("<hr/>"));
+    note.addTag("SI AI");
     await note.saveTx(); await SIWritingStore.noteID(key, note.id); return note.id;
   },
   async topics(options = {}) { return (await SIWritingStore.listTopics({state:'all',limit:1000,...options})).topics; },

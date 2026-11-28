@@ -114,7 +114,7 @@ pos: Interactive configuration UI fragment for MinerU API and LLM parameters in 
     .mineru-btn-outline:hover {
       background: #eff6ff;
     }
-    #mineru-status-box {
+    .si-connection-status {
       display: none;
       padding: 10px 14px;
       border-radius: 6px;
@@ -221,11 +221,11 @@ pos: Interactive configuration UI fragment for MinerU API and LLM parameters in 
   <vbox class="mineru-pref-container">
     <html:header class="mineru-pref-header"><html:h1>SI 设置</html:h1><html:p>配置文档解析与学术模型，管理你的科研工作流。</html:p></html:header>
     <!-- 实时交互状态反馈条 -->
-    <html:div id="mineru-status-box"></html:div>
 
     <!-- 模块 1: MinerU 文档解析引擎设置 -->
     <groupbox class="mineru-pref-group">
       <label><html:h2 class="mineru-pref-title">MinerU 文档解析引擎设置</html:h2></label>
+      <html:div id="mineru-status-box" class="si-connection-status" role="status" aria-live="polite"></html:div>
 
       <html:div class="mineru-form-row">
         <html:label class="mineru-label">
@@ -287,11 +287,13 @@ pos: Interactive configuration UI fragment for MinerU API and LLM parameters in 
         <html:button type="button" id="mineru-preset-siliconflow" class="mineru-btn">硅基流动</html:button>
       </html:div>
 
+      <html:div id="si-model-status" class="si-connection-status" role="status" aria-live="polite"></html:div>
       <html:div class="mineru-form-row">
         <html:label class="mineru-label" for="llmProvider">模型服务商：</html:label>
         <html:select id="llmProvider" class="mineru-select">
           <html:option value="deepseek">DeepSeek (官方推荐，高性价比)</html:option>
           <html:option value="openai">OpenAI (官方 / 代理商)</html:option>
+          <html:option value="anthropic">Anthropic (Claude / 本地代理)</html:option>
           <html:option value="qwen">通义千问 / 阿里云百炼</html:option>
           <html:option value="siliconflow">硅基流动</html:option>
           <html:option value="ollama">本地 Ollama</html:option>
@@ -302,7 +304,7 @@ pos: Interactive configuration UI fragment for MinerU API and LLM parameters in 
       <html:div class="mineru-form-row">
         <html:label class="mineru-label" for="llmApiBase">API Base URL：</html:label>
         <html:input type="text" id="llmApiBase" class="mineru-input" placeholder="https://api.deepseek.com/v1"/>
-        <html:div class="mineru-help">兼容 OpenAI /v1/chat/completions 规范的服务端点。</html:div>
+        <html:div class="mineru-help">Anthropic 可填写官方地址或 CC Switch 本地地址，例如 http://127.0.0.1:15721。其他服务使用 OpenAI 兼容地址。</html:div>
       </html:div>
 
       <html:div class="mineru-form-row">
@@ -314,6 +316,12 @@ pos: Interactive configuration UI fragment for MinerU API and LLM parameters in 
       <html:div class="mineru-form-row">
         <html:label class="mineru-label" for="llmModel">模型名称 (Model Name)：</html:label>
         <html:input type="text" id="llmModel" class="mineru-input" placeholder="deepseek-flash"/>
+      </html:div>
+
+      <html:div id="si-anthropic-options" class="mineru-form-row" hidden="hidden">
+        <html:label class="mineru-label" for="llmAnthropicMaxTokens">Max Tokens（配置上限）</html:label>
+        <html:input type="number" min="1" step="1" id="llmAnthropicMaxTokens" class="mineru-input" value="4096"/>
+        <html:div class="mineru-help">与任务输出上限取较小值。使用 CC Switch 时，可填写非空占位 Key 和代理配置中的模型别名。</html:div>
       </html:div>
 
       <!-- 交互测试与申请按钮 -->

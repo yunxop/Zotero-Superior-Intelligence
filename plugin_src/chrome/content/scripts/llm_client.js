@@ -96,7 +96,7 @@ var LLMClient = {
       model: String(config.llmModel || "").trim(), provider: String(config.llmProvider || ""),
       profile: String(config.llmProfileId ?? config.llmProfile ?? config.llmSlot ?? 1),
       thinking: config.llmThinking === true,
-      maxTokens: config.llmMaxTokens == null ? null : this.outputLimit(config),
+      maxTokens: config.llmProvider === "anthropic" ? AnthropicMessages.outputLimit(config) : config.llmMaxTokens == null ? null : this.outputLimit(config),
       defaultOutputLimit: 8192
     };
   },
@@ -110,6 +110,24 @@ var LLMClient = {
     if (typeof TaskCheckpointCache !== "undefined") return TaskCheckpointCache.clear(resumeKey);
     for (const [key, record] of this._memoryCheckpoints || []) if (resumeKey == null || record.resumeKey === String(resumeKey)) this._memoryCheckpoints.delete(key);
   },
+  responseError(status, detail) {
+    let message = String(detail || "");
+    try {
+      const parsed = JSON.parse(message);
+      message = String(parsed.error?.message || parsed.message || parsed.error?.code || message);
+    } catch (_) {}
+    const quota = /insufficient[_\s-]*(?:balance|quota)|余额不足|额度不足/i.test(message);
+    let advice;
+    if (status === 402 || quota) advice = "模型服务余额或额度不足。请为当前 API 账户充值或恢复额度，再从历史任务点击“继续任务”。原文、提示词及模型设置不变时可复用已完成分组；更换模型或接口会重新生成。";
+    else if (status === 401) advice = "模型身份验证失败。请在连接配置中检查当前接口的 API Key，修正后继续任务。";
+    else if (status === 403) advice = "模型接口拒绝访问。请检查账户权限及所选模型是否可用。";
+    else if (status === 429) advice = "模型接口请求过于频繁或已达到用量限制。请稍后继续任务；若持续发生，请检查服务商的用量限制。";
+    else if (status >= 500) advice = "模型服务暂时不可用，请稍后从历史任务继续。";
+    else advice = message || "接口未提供错误详情，请检查连接配置。";
+    const error = new Error(`模型请求失败 (HTTP ${status})：${advice}`);
+    error.status = status;
+    return error;
+  },
   async complete(messages, config, options = {}) {
     this.throwIfAborted(options.signal);
     const Controller = typeof AbortController !== "undefined" ? AbortController : Zotero.getMainWindow().AbortController;
@@ -122,7 +140,10 @@ var LLMClient = {
     external?.addEventListener("abort", abort, { once: true });
     const timer = setTimeout(() => { timedOut = true; abort(); }, timeoutMs);
     try {
-      const result = await this._complete(messages, config, { ...options, signal: controller.signal });
+      const requestOptions = { ...options, signal: controller.signal };
+      const result = config.llmProvider === "anthropic"
+        ? await AnthropicMessages.complete(messages, config, requestOptions)
+        : await this._complete(messages, config, requestOptions);
       this.throwIfAborted(external);
       return result;
     } catch (error) {
@@ -136,7 +157,7 @@ var LLMClient = {
     }
   },
 
-  async _complete(messages, config, { stream = false, onStream = () => {}, signal, onUsage = () => {}, allowPartial = false, onIncomplete = () => {} } = {}) {
+  async _complete(messages, config, { stream = false, onStream = () => {}, signal, onUsage = () => {}, allowPartial = false, onIncomplete = () => {}, jsonMode = false } = {}) {
     const apiBase = String(config.llmApiBase || "").trim().replace(/\/+$/, "");
     const apiKey = String(config.llmApiKey || "").trim();
     const model = String(config.llmModel || "").trim();
@@ -146,6 +167,10 @@ var LLMClient = {
       throw new Error("请在 SI 设置中填写当前模型配置的 API Key。");
     }
     const body = { model, messages, stream };
+    // Opt in only for structured tasks and known JSON-mode compatible APIs.
+    if (jsonMode && (/^https:\/\/(?:generativelanguage\.googleapis\.com|api\.openai\.com|api\.deepseek\.com)(?:\/|$)/i.test(apiBase) || /gemini/i.test(model))) {
+      body.response_format = { type: "json_object" };
+    }
     // Official DeepSeek hybrid models default to costly high-effort thinking.
     // Keep ordinary reading tasks bounded; do not send vendor options to other APIs.
     if (/^https:\/\/api\.deepseek\.com(?:\/|$)/i.test(apiBase)) {
@@ -177,7 +202,7 @@ var LLMClient = {
     }
     if (!response.ok) {
       const detail = (await this.awaitWithSignal(response.text(), signal)).slice(0, 400);
-      throw new Error(`模型请求失败 (HTTP ${response.status}): ${detail}`);
+      throw this.responseError(response.status, detail);
     }
     let answer = "";
     let usage = null;
@@ -200,68 +225,17 @@ var LLMClient = {
     const contentType = response.headers?.get?.("content-type") || "";
     if (stream && response.body?.getReader && !contentType.includes("application/json")) {
       streamingResponse = true;
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder("utf-8");
-      let buffer = "";
-      let eventData = [], eventType = "", ended = false, readerDone = false, readerCancelled = false;
-      const cancelReader = () => {
-        if (readerCancelled || readerDone) return;
-        readerCancelled = true;
-        try { Promise.resolve(reader.cancel()).catch(() => {}); } catch (_error) {}
-      };
-      const dispatch = () => {
-        const payload = eventData.join("\n").trim();
-        const type = eventType;
-        eventData = []; eventType = "";
+      await this.readEvents(response, signal, (type, payload) => {
         if (type === "error") throw new Error(`模型流式响应错误：${payload.slice(0, 400) || "未知错误"}。未保存本次结果。`);
         if (!payload) return;
-        if (payload === "[DONE]") { ended = true; return; }
+        if (payload === "[DONE]") return true;
         let part;
         try { part = JSON.parse(payload); } catch (_error) { throw new Error("模型流式响应格式损坏，未保存本次结果。请检查接口兼容性后重试。"); }
         const choice = acceptPart(part);
         const delta = choice?.delta?.content || "";
         if (typeof delta !== "string") throw new Error("模型返回了无效的正文片段，未保存本次结果。");
         if (delta) { answer += delta; onStream(delta, answer); }
-      };
-      const consume = line => {
-        if (!line) { dispatch(); return; }
-        if (line.startsWith(":")) return;
-        const separator = line.indexOf(":");
-        const field = separator < 0 ? line : line.slice(0, separator);
-        const value = separator < 0 ? "" : line.slice(separator + 1).replace(/^ /, "");
-        if (field === "data") eventData.push(value);
-        else if (field === "event") eventType = value;
-      };
-      const consumeBuffer = flush => {
-        // Handle LF, CRLF, and CR delimiters even when CRLF spans transport chunks.
-        while (!ended) {
-          const match = /[\r\n]/.exec(buffer);
-          if (!match || (!flush && match.index === buffer.length - 1 && match[0] === "\r")) break;
-          const index = match.index;
-          const line = buffer.slice(0, index);
-          buffer = buffer.slice(index + (buffer[index] === "\r" && buffer[index + 1] === "\n" ? 2 : 1));
-          this.throwIfAborted(signal);
-          consume(line);
-        }
-      };
-      try {
-        while (!ended) {
-          this.throwIfAborted(signal);
-          const { done, value } = await this.awaitWithSignal(reader.read(), signal, cancelReader);
-          if (done) { readerDone = true; break; }
-          buffer += decoder.decode(value, { stream: true });
-          consumeBuffer(false);
-        }
-        if (!ended) {
-          buffer += decoder.decode();
-          consumeBuffer(true);
-          if (buffer) consume(buffer);
-          dispatch();
-        }
-      } finally {
-        cancelReader();
-        try { reader.releaseLock(); } catch (_error) {}
-      }
+      });
     } else {
       const data = await this.awaitWithSignal(response.json(), signal);
       answer = acceptPart(data)?.message?.content || "";
@@ -282,6 +256,64 @@ var LLMClient = {
     if (finishReason != null && finishReason !== "stop") throw new Error(`模型未正常完成回答（结束状态：${String(finishReason).slice(0, 80)}），未保存或缓存本次结果。`);
     if (!answer) throw new Error("模型没有返回内容，请检查模型名称及接口地址。");
     return answer;
+  },
+
+  async readEvents(response, signal, acceptEvent) {
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+    let eventData = [], eventType = "", ended = false, readerDone = false, readerCancelled = false;
+    const cancelReader = () => {
+      if (readerCancelled || readerDone) return;
+      readerCancelled = true;
+      try { Promise.resolve(reader.cancel()).catch(() => {}); } catch (_error) {}
+    };
+    const dispatch = () => {
+      const payload = eventData.join("\n").trim();
+      const type = eventType;
+      eventData = []; eventType = "";
+      ended = acceptEvent(type, payload) === true;
+    };
+    const consume = line => {
+      if (!line) { dispatch(); return; }
+      if (line.startsWith(":")) return;
+      const separator = line.indexOf(":");
+      const field = separator < 0 ? line : line.slice(0, separator);
+      const value = separator < 0 ? "" : line.slice(separator + 1).replace(/^ /, "");
+      if (field === "data") eventData.push(value);
+      else if (field === "event") eventType = value;
+    };
+    const consumeBuffer = flush => {
+      // Handle LF, CRLF, and CR delimiters even when CRLF spans transport chunks.
+      while (!ended) {
+        const match = /[\r\n]/.exec(buffer);
+        if (!match || (!flush && match.index === buffer.length - 1 && match[0] === "\r")) break;
+        const index = match.index;
+        const line = buffer.slice(0, index);
+        buffer = buffer.slice(index + (buffer[index] === "\r" && buffer[index + 1] === "\n" ? 2 : 1));
+        this.throwIfAborted(signal);
+        consume(line);
+      }
+    };
+    try {
+      while (!ended) {
+        this.throwIfAborted(signal);
+        const { done, value } = await this.awaitWithSignal(reader.read(), signal, cancelReader);
+        if (done) { readerDone = true; break; }
+        buffer += decoder.decode(value, { stream: true });
+        consumeBuffer(false);
+      }
+      if (!ended) {
+        buffer += decoder.decode();
+        consumeBuffer(true);
+        if (!ended && buffer) consume(buffer);
+        if (!ended) dispatch();
+      }
+    } finally {
+      cancelReader();
+      try { reader.releaseLock(); } catch (_error) {}
+    }
+    return ended;
   },
 
   outputLimit(config) {

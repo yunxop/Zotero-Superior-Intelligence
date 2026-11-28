@@ -88,8 +88,34 @@ var SIPaperContent = {
     return String(value).replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
   },
   entities(text) {
-    return text.replace(/&(?:#(x[0-9a-f]+|[0-9]+)|(amp|lt|gt|quot|apos|nbsp));/gi, (match, numeric, named) => {
-      if (named) return { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0" }[named.toLowerCase()];
+    // Bootstrap has no document/global DOMParser on some Zotero versions.
+    // Parse only individual entity tokens, never source markup or resource URLs.
+    const Parser = typeof DOMParser !== "undefined" ? DOMParser
+      : typeof Zotero !== "undefined" ? Zotero.getMainWindow?.()?.DOMParser : null;
+    let parser;
+    // Common scientific/typographic entities for DOM-free tools. The native
+    // parser below supplies the complete, case-sensitive HTML entity vocabulary.
+    const common = {
+      amp: "&", AMP: "&", lt: "<", LT: "<", gt: ">", GT: ">", quot: '"', QUOT: '"', apos: "'", nbsp: "\u00a0",
+      plusmn: "±", micro: "µ", minus: "−", times: "×", divide: "÷", middot: "·", deg: "°", permil: "‰",
+      ndash: "–", mdash: "—", lsquo: "‘", rsquo: "’", ldquo: "“", rdquo: "”", hellip: "…", prime: "′", Prime: "″",
+      le: "≤", ge: "≥", ne: "≠", asymp: "≈", equiv: "≡", sim: "∼", prop: "∝", infin: "∞", radic: "√",
+      sum: "∑", prod: "∏", int: "∫", part: "∂", nabla: "∇", isin: "∈", notin: "∉", cap: "∩", cup: "∪",
+      larr: "←", rarr: "→", harr: "↔", uarr: "↑", darr: "↓", sup1: "¹", sup2: "²", sup3: "³",
+      alpha: "α", beta: "β", gamma: "γ", delta: "δ", epsilon: "ε", zeta: "ζ", eta: "η", theta: "θ",
+      iota: "ι", kappa: "κ", lambda: "λ", mu: "μ", nu: "ν", xi: "ξ", omicron: "ο", pi: "π", rho: "ρ",
+      sigma: "σ", tau: "τ", upsilon: "υ", phi: "φ", chi: "χ", psi: "ψ", omega: "ω", sigmaf: "ς", thetasym: "ϑ",
+      Alpha: "Α", Beta: "Β", Gamma: "Γ", Delta: "Δ", Epsilon: "Ε", Zeta: "Ζ", Eta: "Η", Theta: "Θ",
+      Iota: "Ι", Kappa: "Κ", Lambda: "Λ", Mu: "Μ", Nu: "Ν", Xi: "Ξ", Omicron: "Ο", Pi: "Π", Rho: "Ρ",
+      Sigma: "Σ", Tau: "Τ", Upsilon: "Υ", Phi: "Φ", Chi: "Χ", Psi: "Ψ", Omega: "Ω"
+    };
+    return text.replace(/&(?:#(x[0-9a-f]+|[0-9]+)|([a-z][a-z0-9]*));/gi, (match, numeric, named) => {
+      if (named) {
+        if (Object.hasOwn(common, named)) return common[named];
+        if (!Parser) return match;
+        parser ||= new Parser();
+        return parser.parseFromString("<!doctype html><body>" + match, "text/html").body.textContent;
+      }
       const code = numeric[0].toLowerCase() === "x" ? parseInt(numeric.slice(1), 16) : Number(numeric);
       return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : match;
     });
@@ -105,18 +131,31 @@ var SIPaperContent = {
   table(text, htmlTable = false) {
     if (typeof MarkdownRenderer === "undefined") return `<pre>${this.escape(text)}</pre>`;
     if (htmlTable) {
-      const rows = [...text.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr\s*>/gi)];
-      if (!rows.length) return `<pre>${this.escape(text)}</pre>`;
+      const groups = [];
+      let current = null;
+      const group = type => { current = { type, rows: [] }; groups.push(current); };
+      // Retain row groups so HTML table headers repeat when printed. Source
+      // attributes are discarded and every cell is still rebuilt safely below.
+      for (const token of text.matchAll(/<(thead|tbody|tfoot)\b[^>]*>|<\/(thead|tbody|tfoot)\s*>|<tr\b[^>]*>([\s\S]*?)<\/tr\s*>/gi)) {
+        if (token[1]) group(token[1].toLowerCase());
+        else if (token[2]) current = null;
+        else {
+          if (!current) group("tbody");
+          current.rows.push(token[3]);
+        }
+      }
+      if (!groups.some(section => section.rows.length)) return `<pre>${this.escape(text)}</pre>`;
       const caption = text.match(/<caption\b[^>]*>([\s\S]*?)<\/caption\s*>/i);
-      return '<table>' + (caption ? `<caption>${this.cellHTML(caption[1])}</caption>` : "") + '<tbody>' + rows.map(row =>
-        '<tr>' + [...row[1].matchAll(/<(td|th)\b([^>]*)>([\s\S]*?)<\/\1\s*>/gi)].map(cell => {
+      const rowHTML = row => '<tr>' + [...row.matchAll(/<(td|th)\b([^>]*)>([\s\S]*?)<\/\1\s*>/gi)].map(cell => {
           const tag = cell[1].toLowerCase();
           const attrs = ["rowspan", "colspan"].map(name => {
             const match = cell[2].match(new RegExp(`\\b${name}\\s*=\\s*["']?(\\d+)(?:["'\\s]|$)`, "i"));
             return match && Number(match[1]) > 0 && Number(match[1]) <= 100 ? ` ${name}="${Number(match[1])}"` : "";
           }).join("");
           return `<${tag}${attrs}>${this.cellHTML(cell[3])}</${tag}>`;
-        }).join("") + '</tr>').join("") + '</tbody></table>';
+        }).join("") + '</tr>';
+      return '<table>' + (caption ? `<caption>${this.cellHTML(caption[1])}</caption>` : "") + groups.filter(section => section.rows.length)
+        .map(section => `<${section.type}>${section.rows.map(rowHTML).join("")}</${section.type}>`).join("") + '</table>';
     }
     const math = MarkdownRenderer.prepareMath(text, { block: false });
     const lines = math.text.split(/\r?\n/);

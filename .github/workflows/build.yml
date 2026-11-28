@@ -67,11 +67,15 @@ jobs:
       uses: actions/upload-artifact@v4
       with:
         name: zotero-superior-intelligence-xpi
-        path: dist/zotero-superior-intelligence-${{ steps.package.outputs.version }}.xpi
+        path: |
+          dist/zotero-superior-intelligence-${{ steps.package.outputs.version }}.xpi
+          dist/zotero-si-codex-${{ steps.package.outputs.version }}.zip
 
     - name: Upload Release Asset (.xpi)
       if: github.event_name == 'release'
       uses: softprops/action-gh-release@v2
       with:
-        files: dist/zotero-superior-intelligence-${{ steps.package.outputs.version }}.xpi
+        files: |
+          dist/zotero-superior-intelligence-${{ steps.package.outputs.version }}.xpi
+          dist/zotero-si-codex-${{ steps.package.outputs.version }}.zip
         fail_on_unmatched_files: true

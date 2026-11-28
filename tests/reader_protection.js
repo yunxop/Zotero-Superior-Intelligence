@@ -36,6 +36,12 @@ const assert = require('node:assert/strict'), fs = require('node:fs'), vm = requ
  const limit=all(body).find(n=>n.attributes['aria-label']==='回答 Token 上限');assert.equal(limit.value,'32768');
  limit.value='4096';limit.listeners.change();button('思考：开启').listeners.click();chat.render(doc,body);
  assert.equal(button('思考：关闭').attributes['aria-pressed'],'false');assert.equal(all(body).find(n=>n.attributes['aria-label']==='回答 Token 上限').value,'4096');
+ const originalGetPdfText = chat.getPdfText;
+ chat.getPdfText = async (_item,_report,{onCoverage}) => { onCoverage('PDF 第 2 页未提取到文字'); return 'abstract'; };
+ ctx.LLMClient = { chatWithPdf: async context => { assert.match(context,/第 2 页未提取到文字/); return 'Answer'; } };
+ input().value='coverage question';await button('发送问题').listeners.click();
+ assert.match(state.history.at(-1).content,/^> PDF 第 2 页未提取到文字/);
+ chat.getPdfText = originalGetPdfText;
  ctx.LLMClient={chatWithPdf:async(_text,_history,_config,stream,{signal})=>{stream('partial','partial');await new Promise((resolve,reject)=>{if(signal.aborted){const e=Error('abort');e.name='AbortError';reject(e);}else signal.addEventListener('abort',()=>{const e=Error('abort');e.name='AbortError';reject(e);},{once:true});});return 'late answer';}};
  input().value='pending question';const pending=button('发送问题').listeners.click();await Promise.resolve();
  button('清空对话').listeners.click();await pending;

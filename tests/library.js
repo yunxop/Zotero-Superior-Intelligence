@@ -21,6 +21,8 @@ async function main() {
   make(5,'note',{title:'文献总结 · AI',note:'AI inferred text'},1);
   make(6,'regular',{title:'另一篇 carbon',date:'2020'});
   make(7,'regular',{title:'Group secret',abstractNote:'Never send this'},null,2);
+  make(8,'note',{title:'科研写作知识库 · 碳循环',note:'Unreviewed writing AI conclusion about carbon'},1);
+  make(9,'note',{title:'科研写作知识库',note:'Legacy writing AI conclusion about carbon'},1);
   for (const c of collections) { c.getDescendents=()=>c.id===10 ? [{id:11}] : []; c.getChildItems=()=>[...items.values()].filter(i=>!i.deleted && i.collections.includes(c.id)).map(i=>i.id); }
   const libraries=[1,2].map(id=>({libraryID:id,libraryType:id===1?'user':'group',name:'Library '+id,editable:true,async waitForDataLoad(type){assert.ok(['item','collection'].includes(type));}}));
   const ctx=vm.createContext({console, Intl, AbortController, setTimeout, clearTimeout, PathUtils:{join:(...a)=>a.join('/')}, IOUtils:{async readJSON(p){if(!disk.has(p))throw Error('missing');return structuredClone(disk.get(p));},async writeJSON(p,v){disk.set(p,structuredClone(v));}},
@@ -41,7 +43,17 @@ async function main() {
   assert.equal(Object.keys(cache.records).length,2);
   assert.equal(cache.records.K1.sources.filter(s=>s.kind==='annotation').length,1);
   assert.equal(cache.records.K1.sources.find(s=>s.kind==='aiComment').category,'结论');
-  assert.equal(cache.records.K1.sources.filter(s=>s.kind==='aiNote').length,1);
+  assert.equal(cache.records.K1.sources.filter(s=>s.kind==='aiNote').length,3);
+  assert.equal(cache.records.K1.sources.find(s=>s.sourceID===4).kind,'note','ordinary user notes remain user evidence');
+  // Rebuild old on-disk indexes even if Zotero item modification stamps have not changed.
+  const oldCache=JSON.parse(JSON.stringify(cache)); oldCache.version=2;
+  for(const source of oldCache.records.K1.sources) if([8,9].includes(source.sourceID)) source.kind='note';
+  disk.set(index.path(1),JSON.stringify(oldCache)); index.libraries.clear();
+  const readsBeforeUpgrade=reads;
+  cache=await index.sync(1);
+  assert.ok(reads>readsBeforeUpgrade,'an old index must re-read unchanged notes to update AI provenance');
+  assert.equal(JSON.parse(disk.get(index.path(1))).version,index.version);
+  assert.ok(cache.records.K1.sources.filter(s=>[8,9].includes(s.sourceID)).every(s=>s.kind==='aiNote'));
   const previousReads=reads;
   await index.sync(1);assert.equal(reads,previousReads,'unchanged notes should not be re-read');
   items.get(4).fields.note='Changed carbon note'; observer.notify('modify','item',[4]);
@@ -49,6 +61,9 @@ async function main() {
   items.get(4).deleted=true; cache=await index.sync(1);assert.ok(!cache.records.K1.sources.some(s=>s.sourceID===4));
   const opts={libraryID:1,mode:'collection',collectionID:10,recursive:true,abstract:true,annotations:true,notes:true,aiNotes:false};
   let scope=index.scope(cache,opts);assert.equal(scope.stats.items,1);assert.ok(!scope.sources.some(s=>s.kind==='aiNote'));
+  assert.ok(!scope.sources.some(s=>[8,9].includes(s.sourceID)),'disabling AI notes excludes historical writing notes');
+  const withAI=index.scope(cache,{...opts,aiNotes:true});
+  assert.ok([8,9].every(id=>withAI.sources.some(s=>s.sourceID===id)),'enabling AI notes includes historical writing notes');
   assert.equal(index.scope(cache,{...opts,recursive:false}).stats.items,0);
   assert.equal(scope.stats.collectionAudit.length,2);
   assert.equal(scope.stats.collectionAudit.find(c=>c.id===11).indexed,1);
