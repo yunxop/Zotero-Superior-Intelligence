@@ -14,9 +14,13 @@ var SummaryTextCache = {
         file.path, file.lastModifiedTime, file.fileSize, config.mineruMode, config.mineruModel]);
     } catch (_) { return null; }
   },
-  clear() { this.entries.clear(); this.pending.clear(); },
+  clear() {
+    for (const job of this.pending.values()) job.controller.abort();
+    this.pending.clear();
+    this.entries.clear();
+  },
   async readPDF(info, config, report, { signal } = {}) {
-    return this.get(info, config, async () => {
+    return this.get(info, config, async (signal, report) => {
       report("正在读取 PDF 正文…");
       let result;
       try { result = await Zotero.PDFWorker.getFullText(info.attachmentItem.id, null); }
@@ -51,7 +55,10 @@ var SummaryTextCache = {
   abortError() { const error = new Error('任务已暂停；已完成的分段保留。'); error.name = 'AbortError'; return error; },
   wait(work, signal, timeoutMs = 0) {
     work = Promise.resolve(work);
-    if (signal?.aborted) return Promise.reject(this.abortError());
+    if (signal?.aborted) {
+      work.catch(() => {});
+      return Promise.reject(this.abortError());
+    }
     return new Promise((resolve, reject) => {
       let timer;
       const cleanup = () => { if (timer) clearTimeout(timer); signal?.removeEventListener('abort', abort); };
@@ -68,29 +75,56 @@ var SummaryTextCache = {
       const result = this.entries.get(key); this.entries.delete(key); this.entries.set(key, result);
       report('已复用本次会话中提取的 PDF 正文。'); return { ...result, cached: true };
     }
-    if (key && this.pending.has(key)) {
-      report('正在等待同一 PDF 的正文提取完成…');
-      const result = await this.wait(this.pending.get(key), signal, 60000);
-      return { ...result, cached: true };
-    }
-    const work = (async () => {
-      const extracted = await extract();
-      const result = typeof extracted === "string" ? { text: extracted } : extracted;
-      const text = result?.text;
-      if (signal?.aborted) throw this.abortError();
-      if (!String(text || '').trim()) throw new Error('PDF 中未提取到可用于总结的文字。');
-      if (key && this.fingerprint(info, config) === key && text.length <= this.maxChars) {
-        this.entries.set(key, result);
-        let size = [...this.entries.values()].reduce((n, value) => n + value.text.length, 0);
-        while (this.entries.size > this.maxEntries || size > this.maxChars) {
-          const oldest = this.entries.keys().next().value; size -= this.entries.get(oldest).text.length; this.entries.delete(oldest);
+    const pendingKey = key || Symbol(); // Unfingerprinted files must never share extraction.
+    let job = this.pending.get(pendingKey);
+    const joined = !!job;
+    if (!job) {
+      const Controller = typeof AbortController !== 'undefined' ? AbortController : Zotero.getMainWindow().AbortController;
+      job = { controller: new Controller(), listeners: new Set() };
+      this.pending.set(pendingKey, job);
+      const progress = message => {
+        for (const listener of job.listeners) {
+          try { listener.report(message); } catch (_) { /* A closed view cannot interrupt other readers. */ }
         }
+      };
+      job.work = Promise.resolve().then(() => {
+        if (job.controller.signal.aborted) throw this.abortError();
+        return this.extractResult(key, info, config, extract, job.controller.signal, progress);
+      }).finally(() => {
+        if (this.pending.get(pendingKey) === job) this.pending.delete(pendingKey);
+      });
+    }
+    const listener = { report };
+    job.listeners.add(listener);
+    const leave = () => {
+      if (job.listeners.delete(listener) && !job.listeners.size && this.pending.get(pendingKey) === job) {
+        this.pending.delete(pendingKey);
+        job.controller.abort();
       }
-      return result;
-    })();
-    if (key) this.pending.set(key, work);
-    const done = () => { if (key && this.pending.get(key) === work) this.pending.delete(key); };
-    work.then(done, done);
-    return { ...await this.wait(work, signal), cached: false };
+    };
+    signal?.addEventListener('abort', leave, { once: true });
+    try {
+      if (joined) report('正在等待同一 PDF 的正文提取完成…');
+      const result = await this.wait(job.work, signal, joined ? 60000 : 0);
+      return { ...result, cached: joined };
+    } finally {
+      signal?.removeEventListener('abort', leave);
+      leave();
+    }
+  },
+  async extractResult(key, info, config, extract, signal, report) {
+    const extracted = await this.wait(extract(signal, report), signal);
+    const result = typeof extracted === "string" ? { text: extracted } : extracted;
+    const text = result?.text;
+    if (signal.aborted) throw this.abortError();
+    if (!String(text || '').trim()) throw new Error('PDF 中未提取到可用于总结的文字。');
+    if (key && this.fingerprint(info, config) === key && text.length <= this.maxChars) {
+      this.entries.set(key, result);
+      let size = [...this.entries.values()].reduce((n, value) => n + value.text.length, 0);
+      while (this.entries.size > this.maxEntries || size > this.maxChars) {
+        const oldest = this.entries.keys().next().value; size -= this.entries.get(oldest).text.length; this.entries.delete(oldest);
+      }
+    }
+    return result;
   }
 };

@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 (async()=>{
  let mtime=1,size=100,calls=0,release;
- const ctx=vm.createContext({setTimeout,clearTimeout,Zotero:{File:{pathToFile:path=>({path,exists:()=>true,get lastModifiedTime(){return mtime;},get fileSize(){return size;}})}}});
+ const ctx=vm.createContext({setTimeout,clearTimeout,AbortController,Zotero:{File:{pathToFile:path=>({path,exists:()=>true,get lastModifiedTime(){return mtime;},get fileSize(){return size;}})}}});
  vm.runInContext(fs.readFileSync('plugin_src/chrome/content/scripts/summary_text_cache.js','utf8'),ctx);
  const cache=ctx.SummaryTextCache,info={filePath:'paper.pdf',attachmentItem:{key:'ABC',libraryID:1}},config={mineruMode:'agent'};
  const extract=async()=>{calls++;return 'full original text';};
@@ -10,7 +10,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('nod
  mtime++;assert.equal((await cache.get(info,config,extract)).cached,false);assert.equal(calls,2);
  size++;await cache.get(info,config,extract);assert.equal(calls,3);
  mtime++;const slow=async()=>{calls++;await new Promise(r=>release=r);return 'shared';};
- const a=cache.get(info,config,slow),b=cache.get(info,config,slow);release();
+ const a=cache.get(info,config,slow),b=cache.get(info,config,slow);await Promise.resolve();release();
  const both=await Promise.all([a,b]);assert.equal(calls,4);assert.equal(both[1].cached,true);
  mtime++;await assert.rejects(()=>cache.get(info,config,async()=>{throw Error('failure');}),/failure/);
  await cache.get(info,config,extract);assert.equal(calls,5);
@@ -37,5 +37,30 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('nod
  mtime++; mixed.text = '   ';
  assert.equal((await read()).method,'mineru');
  assert.equal(ocr,1);
+ mtime++;
+ let finishText, workerReads = 0;
+ ctx.Zotero.PDFWorker.getFullText = () => { workerReads++; return new Promise(resolve => { finishText = resolve; }); };
+ const first = new AbortController(), second = new AbortController();
+ const firstRead = cache.readPDF(info,config,()=>{},{signal:first.signal});
+ const secondRead = cache.readPDF(info,config,()=>{},{signal:second.signal});
+ await Promise.resolve();
+ first.abort();
+ await assert.rejects(firstRead, {name:'AbortError'});
+ finishText({text:'shared text',totalPages:1});
+ assert.equal((await secondRead).text,'shared text');
+ assert.equal(workerReads,1);
+
+ mtime++;
+ let workerSignal, finishOld;
+ const blocked = signal => { workerSignal = signal; return new Promise(resolve => { finishOld = resolve; }); };
+ const x = new AbortController(), y = new AbortController();
+ const old = Promise.allSettled([x,y].map(c => cache.get(info,config,blocked,()=>{},{signal:c.signal})));
+ await Promise.resolve(); y.abort(); assert.equal(workerSignal.aborted,false);
+ x.abort(); assert.equal(workerSignal.aborted,true);
+ const fresh = cache.get(info,config,async () => 'replacement');
+ finishOld('obsolete');
+ assert.ok((await old).every(r => r.reason?.name === 'AbortError'));
+ assert.equal((await fresh).text,'replacement');
+ assert.equal((await read()).text,'replacement');
  console.log('summary text cache passed: reuse, mtime/size invalidation, concurrent extraction, failure recovery, empty text rejection and eviction');
 })().catch(e=>{console.error(e);process.exitCode=1;});

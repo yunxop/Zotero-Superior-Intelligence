@@ -13,6 +13,8 @@ var SIWritingStore = {
     await this.initTopics();
     this.directory = PathUtils.join(Zotero.DataDirectory.dir, "si-writing");
     await IOUtils.makeDirectory(this.directory, { ignoreExisting: true });
+    // A process exit between committing a group and finishing its paper leaves this marker.
+    if ((await this.db.queryAsync("SELECT value FROM writing_meta WHERE id='pending-mirror'")).length) await this.mirror();
   },
   async chunks(attachment) {
     await this.open();
@@ -27,6 +29,9 @@ var SIWritingStore = {
   },
   async records(includeDeleted = false) {
     await this.open();
+    return this.readRecords(includeDeleted);
+  },
+  async readRecords(includeDeleted = false) {
     const topics = new Map((await this.rawTopics()).filter(t => !t.deletedAt && !t.mergedInto).map(t => [t.id,t.name]));
     return (await this.db.queryAsync("SELECT data FROM writing_records ORDER BY rowid DESC")).map(row => {
       const r=JSON.parse(row.data);
@@ -39,23 +44,29 @@ var SIWritingStore = {
     const rows = await this.db.queryAsync("SELECT noteID FROM writing_notes WHERE id=?", [id]);
     return rows[0]?.noteID || null;
   },
-  async add(records) {
+  async add(records, { deferMirror = false } = {}) {
+    if (!records.length) return false;
     await this.open();
+    let changed = false;
     await this.db.executeTransaction(async () => {
       for (const r of records) {
         const topic = await this.ensureTopic(r.topic, r.topicId);
         const rows = await this.db.queryAsync("SELECT data FROM writing_records WHERE id=?", [r.id]);
         if (rows.length) {
           const saved = JSON.parse(rows[0].data);
+          if (saved.topicIds?.includes(topic.id)) continue;
           saved.topicIds = [...new Set([...(saved.topicIds || []), topic.id])];
           await this.db.queryAsync("UPDATE writing_records SET data=? WHERE id=?", [JSON.stringify(saved), r.id]);
         } else {
           const saved = { ...r, topicIds: [topic.id] };
           await this.db.queryAsync("INSERT INTO writing_records VALUES (?, ?, ?)", [r.id, r.status, JSON.stringify(saved)]);
         }
+        changed = true;
       }
+      if (changed) await this.db.queryAsync("INSERT INTO writing_meta VALUES ('pending-mirror','1') ON CONFLICT(id) DO UPDATE SET value=value+1");
     });
-    await this.mirror();
+    if (changed && !deferMirror) await this.mirror();
+    return changed;
   },
   async remove(ids, restore = false) {
     if (!Array.isArray(ids) || !ids.length || ids.length > 1000 || ids.some(id => typeof id !== "string")) throw new Error("请选择 1–1000 条记录。");
@@ -91,7 +102,9 @@ var SIWritingStore = {
     // Serialize snapshots so an older write cannot overwrite a newer review.
     this.writes = (this.writes || Promise.resolve()).catch(() => {}).then(async () => {
       const path = PathUtils.join(this.directory, "knowledge.md");
-      await IOUtils.writeUTF8(path, SIWritingCore.markdown(await this.records()), { tmpPath: path + ".tmp" });
+      const [pending] = await this.db.queryAsync("SELECT value FROM writing_meta WHERE id='pending-mirror'");
+      await IOUtils.writeUTF8(path, SIWritingCore.markdown(await this.readRecords()), { tmpPath: path + ".tmp" });
+      if (pending) await this.db.queryAsync("DELETE FROM writing_meta WHERE id='pending-mirror' AND value=?", [pending.value]);
     });
     return this.writes;
   },

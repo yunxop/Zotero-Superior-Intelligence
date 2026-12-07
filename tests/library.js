@@ -5,7 +5,7 @@ const path = require('node:path');
 const load = (ctx, file) => vm.runInContext(fs.readFileSync(path.join(__dirname, '../plugin_src/chrome/content/scripts', file), 'utf8'), ctx);
 async function main() {
   const disk = new Map(), items = new Map(), collections = [{id:10,libraryID:1,parentID:null,name:'父分类'}, {id:11,libraryID:1,parentID:10,name:'子分类'}];
-  let reads = 0, observer, serial = 200, llmCalls = 0, opened, selected, missing = false;
+  let reads = 0, fullScans = 0, observer, serial = 200, llmCalls = 0, opened, selected, missing = false;
   const make = (id, type, fields = {}, parentID = null, libraryID = 1) => {
     const item = { id, key:'K'+id, libraryID, parentID, deleted:false, fields: { dateModified:'v1', ...fields }, tags:[], collections:[],
       getField(key) { return this.fields[key] || ''; }, getCreators:()=>[{lastName:'Author'}], getTags(){return this.tags.map(tag=>({tag}));}, getCollections(){return this.collections;},
@@ -27,7 +27,7 @@ async function main() {
   const libraries=[1,2].map(id=>({libraryID:id,libraryType:id===1?'user':'group',name:'Library '+id,editable:true,async waitForDataLoad(type){assert.ok(['item','collection'].includes(type));}}));
   const ctx=vm.createContext({console, Intl, AbortController, setTimeout, clearTimeout, PathUtils:{join:(...a)=>a.join('/')}, IOUtils:{async readJSON(p){if(!disk.has(p))throw Error('missing');return structuredClone(disk.get(p));},async writeJSON(p,v){disk.set(p,structuredClone(v));}},
     Zotero:{File:{pathToFile(p){return {path:p,append(name){this.path+='/'+name;}};},async getContentsAsync(p){if(!disk.has(p))throw Error('missing');return disk.get(p);},async putContentsAsync(p,v){disk.set(p,v);}},DataDirectory:{dir:'/data'},Libraries:{get:id=>libraries.find(l=>l.libraryID===id),getAll:()=>libraries,userLibraryID:1},
-      Items:{get:id=>items.get(id),getAsync:async id=>items.get(id),getAll:async id=>[...items.values()].filter(i=>i.libraryID===id)},
+      Items:{get:id=>items.get(id),getAsync:async id=>items.get(id),getAll:async id=>{fullScans++;return [...items.values()].filter(i=>i.libraryID===id);}},
       Collections:{get:id=>collections.find(c=>c.id===id),getByLibrary:()=>collections},
       Notifier:{registerObserver(value){observer=value;return 0;},unregisterObserver(){}},Promise:{delay:async()=>{}},
       getMainWindow:()=>({AbortController,ZoteroPane:{selectItem:async id=>{selected=id;}},focus(){}}),
@@ -55,10 +55,63 @@ async function main() {
   assert.equal(JSON.parse(disk.get(index.path(1))).version,index.version);
   assert.ok(cache.records.K1.sources.filter(s=>[8,9].includes(s.sourceID)).every(s=>s.kind==='aiNote'));
   const previousReads=reads;
+  const baselineScans=fullScans;
   await index.sync(1);assert.equal(reads,previousReads,'unchanged notes should not be re-read');
+  assert.equal(fullScans,baselineScans,'a warm query must not enumerate the library');
   items.get(4).fields.note='Changed carbon note'; observer.notify('modify','item',[4]);
   cache=await index.sync(1);assert.ok(cache.records.K1.sources.some(s=>s.text==='Changed carbon note'));
-  items.get(4).deleted=true; cache=await index.sync(1);assert.ok(!cache.records.K1.sources.some(s=>s.sourceID===4));
+  items.get(4).deleted=true; observer.notify('trash','item',[4]);
+  cache=await index.sync(1);assert.ok(!cache.records.K1.sources.some(s=>s.sourceID===4));
+  att.parentID=6; observer.notify('modify','item',[2]);
+  cache=await index.sync(1);
+  assert.ok(cache.records.K6.sources.some(s=>s.sourceID===3));
+  assert.ok(!cache.records.K1.sources.some(s=>s.sourceID===3));
+  att.parentID=1; observer.notify('modify','item',[2]);
+  make(16,'note',{note:'fresh child'},6); observer.notify('add','item',[16]);
+  cache=await index.sync(1); assert.ok(cache.records.K6.sources.some(s=>s.text==='fresh child'));
+  items.delete(16); observer.notify('delete','item',[16]);
+  paper.tags=['fresh tag']; observer.notify('add','item-tag',['1-123']);
+  cache=await index.sync(1);
+  assert.ok(!cache.records.K6.sources.some(s=>s.sourceID===16));
+  assert.ok(cache.records.K1.tags.includes('fresh tag'));
+  assert.equal(fullScans,baselineScans,'targeted changes including reparenting must not enumerate the library');
+  items.get(6).fields.title='explicit refresh';
+  cache=await index.sync(1,()=>{},()=>false,true);
+  assert.equal(cache.records.K6.title,'explicit refresh');
+  assert.equal(fullScans,baselineScans+1);
+  const oldLoad=ann.loadDataType;
+  ann.loadDataType=async (...args)=>{
+    await oldLoad(...args);
+    items.get(6).fields.title='changed during scan';
+    observer.notify('modify','item',[6]);
+  };
+  observer.notify('modify','item',[3]);
+  await index.sync(1);
+  ann.loadDataType=oldLoad;
+  cache=await index.sync(1);
+  assert.equal(cache.records.K6.title,'changed during scan');
+  assert.deepEqual(Array.from(index.scope(cache,{libraryID:1,mode:'selected',itemIDs:[6,1,6]}).records,r=>r.id),[1,6]);
+  const stable=cache;
+  ann.loadDataType=async ()=>{throw Error('temporary read failure');};
+  observer.notify('modify','item',[3]);
+  await assert.rejects(index.sync(1),/temporary read failure/);
+  assert.equal(index.libraries.get(1),stable);
+  ann.loadDataType=oldLoad;
+  cache=await index.sync(1);
+  assert.ok(cache.records.K1.childIDs.includes(3));
+  const sample='abcdefghij. abcdef。ghij\n'.repeat(20)+'z'.repeat(120);
+  for (const size of [4,7,10,21]) {
+    const expected=[];
+    for(let start=0;start<sample.length;) {
+      let end=Math.min(start+size,sample.length);
+      if(end<sample.length) {
+        const cut=Math.max(...['\n','。','. '].map(mark=>sample.lastIndexOf(mark,end)));
+        if(cut>start+size/2) end=cut+1;
+      }
+      expected.push(sample.slice(start,end));start=end;
+    }
+    assert.deepEqual(Array.from(index.chunks(sample,size)),expected);
+  }
   const opts={libraryID:1,mode:'collection',collectionID:10,recursive:true,abstract:true,annotations:true,notes:true,aiNotes:false};
   let scope=index.scope(cache,opts);assert.equal(scope.stats.items,1);assert.ok(!scope.sources.some(s=>s.kind==='aiNote'));
   assert.ok(!scope.sources.some(s=>[8,9].includes(s.sourceID)),'disabling AI notes excludes historical writing notes');
@@ -88,7 +141,11 @@ async function main() {
     return 'Carbon result [S1] [S99999]';
   }};
   const invoke=async(action,more={})=>JSON.parse(await chat.call(action,JSON.stringify({id:'job'+serial++,options:opts,profileSlot:1,question:'carbon',...more})));
+  let rankCalls=0;
+  const rank=chat.rank.bind(chat);
+  chat.rank=(...args)=>{rankCalls++;return rank(...args);};
   const answer=await invoke('ask');assert.equal(answer.ok,true,answer.error);assert.ok(answer.result.markdown.includes('[来源未核实]'));assert.equal(answer.result.usage.total,100);
+  assert.equal(rankCalls,1);
   assert.ok(answer.result.sources.every(s=>s.libraryID===1));
   const history = [{ question: answer.result.question, scopeKey: JSON.stringify(opts), summary: 'Earlier carbon answer [S99999]', sources: answer.result.sources.map(s=>({sourceID:s.sourceID,itemID:s.itemID,uid:s.uid})) }];
   const followup=await invoke('ask',{question:'zzfollowuponly',history});

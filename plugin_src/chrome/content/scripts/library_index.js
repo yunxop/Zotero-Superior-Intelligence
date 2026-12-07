@@ -1,15 +1,28 @@
 // Local metadata/annotation index. This module never opens attachments or full text.
 var SILibraryIndex = {
-  version: 3, libraries: new Map(), dirty: new Map(), dirtySeq: 0, observer: null, syncing: null,
+  version: 3, libraries: new Map(), sessions: new Map(), observer: null, syncing: null,
   init() {
     if (this.observer !== null) return;
-    this.observer = Zotero.Notifier.registerObserver({ notify: (_event, type, ids) => {
-      if (type === 'item') for (const id of ids) this.dirty.set(Number(id), ++this.dirtySeq);
-    } }, ['item'], 'si-library-index');
+    this.observer = Zotero.Notifier.registerObserver({ notify: (event, type, ids) => {
+      for (const session of this.sessions.values()) {
+        if (!ids?.length || type === 'tag' || event === 'refresh' || event === 'restore') {
+          session.rebuild = true;
+          continue;
+        }
+        for (const id of ids) {
+          const parts = String(id).split('-');
+          const itemID = Number(type === 'collection-item' ? parts[1] : parts[0]);
+          if (Number.isSafeInteger(itemID) && itemID > 0) session.dirty.add(itemID);
+          else session.rebuild = true;
+        }
+      }
+    } }, ['item', 'item-tag', 'collection-item', 'tag'], 'si-library-index');
   },
   destroy() {
     if (this.observer !== null) Zotero.Notifier.unregisterObserver(this.observer);
     this.observer = null;
+    this.sessions.clear();
+    this.libraries.clear();
   },
   plain(html) {
     // Zotero's main document is XUL/XML. Its innerHTML setter rejects normal
@@ -27,7 +40,8 @@ var SILibraryIndex = {
     for (let start = 0; start < text.length;) {
       let end = Math.min(start + size, text.length);
       if (end < text.length) {
-        const cut = Math.max(text.lastIndexOf('\n', end), text.lastIndexOf('。', end), text.lastIndexOf('. ', end));
+        const window = text.slice(start, end + 2), limit = end - start;
+        const cut = start + Math.max(window.lastIndexOf('\n', limit), window.lastIndexOf('。', limit), window.lastIndexOf('. ', limit));
         if (cut > start + size / 2) end = cut + 1;
       }
       result.push(text.slice(start, end)); start = end;
@@ -46,62 +60,125 @@ var SILibraryIndex = {
     } catch (_) { /* Missing or damaged cache is rebuilt from Zotero records. */ }
     this.libraries.set(libraryID, cache); return cache;
   },
-  async sync(libraryID, report = () => {}, stopped = () => false) {
+  async sync(libraryID, report = () => {}, stopped = () => false, force = false) {
     const previous = this.syncing || Promise.resolve();
-    const work = previous.catch(() => {}).then(() => this.scan(libraryID, report, stopped));
+    const work = previous.catch(() => {}).then(() => this.scan(libraryID, report, stopped, force));
     this.syncing = work;
     try { return await work; } finally { if (this.syncing === work) this.syncing = null; }
   },
-  async scan(libraryID, report, stopped) {
+  async scan(libraryID, report, stopped, force) {
     const library = Zotero.Libraries.get(libraryID);
     if (!library || library.libraryType === 'feed') throw new Error('请选择个人图书馆或群组库。');
+    let session = this.sessions.get(libraryID);
+    if (!session) {
+      session = { dirty: new Set(), rebuild: false, cache: null };
+      this.sessions.set(libraryID, session);
+    }
+    const check = () => { if (stopped()) throw new Error('已停止索引。'); };
+    check();
     await library.waitForDataLoad('item');
     await library.waitForDataLoad('collection');
     const cache = await this.readCache(libraryID);
-    const items = (await Zotero.Items.getAll(libraryID, false, false)).filter(item => !item.deleted);
-    const byID = new Map(items.map(item => [item.id, item]));
-    const rootOf = item => {
-      const visited = new Set();
-      while (item?.parentID && !visited.has(item.id)) { visited.add(item.id); item = byID.get(item.parentID); }
-      return item;
-    };
-    const groups = new Map();
-    for (const item of items) {
-      const root = rootOf(item);
-      if (!root || (!root.isRegularItem() && !root.isNote() && !(root.isAttachment() && root.attachmentContentType === 'application/pdf'))) continue;
-      if (!groups.has(root.id)) groups.set(root.id, []);
-      groups.get(root.id).push(item);
-    }
-    const records = {}, dirtySnapshot = new Map(this.dirty);
-    let updated = 0, index = 0;
-    for (const [rootID, children] of groups) {
-      if (stopped()) throw new Error('已停止索引，原索引保持可用。');
-      const root = byID.get(rootID);
-      const stamp = JSON.stringify(children.map(item => [item.id, item.key, item.parentID, item.version, item.clientVersion, item.getField('dateModified'), item.getCollections?.() || []]));
-      const previous = cache.records[root.key];
-      if (previous?.stamp === stamp && !children.some(item => dirtySnapshot.has(item.id))) records[root.key] = previous;
-      else {
-        for (const item of children) {
-          if (stopped()) throw new Error('已停止索引。');
-          if (item.isNote()) await item.loadDataType('note');
-          if (item.isAnnotation()) await item.loadDataType('annotationDeferred');
+    check();
+    const full = force || session.rebuild || session.cache !== cache || this.observer === null;
+    if (!full && !session.dirty.size) return cache;
+    const dirty = session.dirty, rebuild = session.rebuild;
+    session.dirty = new Set(); // Notifications arriving during I/O belong to the next sync.
+    session.rebuild = false;
+    try {
+      const roots = new Set();
+      const rootOf = id => {
+        const visited = new Set();
+        while (session.parents.has(id) && !visited.has(id)) {
+          visited.add(id);
+          const parent = session.parents.get(id);
+          if (!parent) return id;
+          id = parent;
         }
-        try { records[root.key] = this.record(root, children, stamp); }
-        catch (error) { throw new Error(`整理条目 ${root.key} 的元数据、笔记或注释失败：${SIError.describe(error)}`); }
-        updated++;
+        return null;
+      };
+      const link = item => {
+        const parent = item.parentID || null;
+        session.parents.set(item.id, parent);
+        if (!parent) return;
+        if (!session.children.has(parent)) session.children.set(parent, new Set());
+        session.children.get(parent).add(item.id);
+      };
+      if (full) {
+        session.parents = new Map();
+        session.children = new Map();
+        session.rootKeys = new Map();
+        const items = await Zotero.Items.getAll(libraryID, false, false);
+        for (const item of items) if (!item.deleted) {
+          link(item);
+          if (!item.parentID) roots.add(item.id);
+        }
+      } else {
+        // Capture all old roots before applying any moves in this notification batch.
+        for (const id of dirty) roots.add(rootOf(id));
+        for (const id of dirty) {
+          check();
+          const item = await Zotero.Items.getAsync(id);
+          const previousParent = session.parents.get(id);
+          const siblings = session.children.get(previousParent);
+          if (siblings) {
+            siblings.delete(id);
+            if (!siblings.size) session.children.delete(previousParent);
+          }
+          session.parents.delete(id);
+          if (item && !item.deleted && item.libraryID === libraryID) link(item);
+        }
+        for (const id of dirty) roots.add(rootOf(id));
+        roots.delete(null);
+        if (!roots.size) return cache;
       }
-      if (++index % 40 === 0) { report(`整理本地资料 ${index} / ${groups.size}…`); await Zotero.Promise.delay(0); }
+      const records = full ? {} : { ...cache.records };
+      let updated = 0, index = 0;
+      for (const id of roots) {
+        check();
+        const root = session.parents.get(id) === null && Zotero.Items.get(id);
+        if (!root || (!root.isRegularItem() && !root.isNote() && !(root.isAttachment() && root.attachmentContentType === 'application/pdf'))) {
+          const key = session.rootKeys.get(id);
+          if (key) { delete records[key]; session.rootKeys.delete(id); updated++; }
+          continue;
+        }
+        const ids = [id];
+        for (const parent of ids) for (const child of session.children.get(parent) || []) ids.push(child);
+        const children = ids.sort((a,b) => a-b).map(child => Zotero.Items.get(child));
+        const stamp = JSON.stringify(children.map(item => [item.id, item.key, item.parentID, item.version, item.clientVersion, item.getField('dateModified'), item.getCollections?.() || []]));
+        const oldKey = session.rootKeys.get(id);
+        if (oldKey && oldKey !== root.key) delete records[oldKey];
+        const previous = cache.records[root.key];
+        session.rootKeys.set(id, root.key);
+        if (full && !rebuild && !force && previous?.stamp === stamp && !children.some(item => dirty.has(item.id))) records[root.key] = previous;
+        else {
+          for (const item of children) {
+            check();
+            if (item.isNote()) await item.loadDataType('note');
+            if (item.isAnnotation()) await item.loadDataType('annotationDeferred');
+          }
+          try { records[root.key] = this.record(root, children, stamp); }
+          catch (error) { throw new Error(`整理条目 ${root.key} 的元数据、笔记或注释失败：${SIError.describe(error)}`); }
+          updated++;
+        }
+        if (++index % 40 === 0) { report(`整理本地资料 ${index} / ${roots.size}…`); await Zotero.Promise.delay(0); }
+      }
+      check();
+      const next = { version: this.version, records, updatedAt: Date.now() };
+      if (updated || Object.keys(cache.records).length !== Object.keys(records).length || !cache.updatedAt) {
+        await Zotero.File.putContentsAsync(this.path(libraryID), JSON.stringify(next));
+      }
+      this.libraries.set(libraryID, next);
+      // Selected items retain library ordering even if the UI sent a different selection order.
+      session.selection = new Map(Object.values(records).map((record, order) => [record.id, { record, order }]));
+      session.cache = next;
+      report(`本地索引已更新：本次更新 ${updated} 个条目。`);
+      return next;
+    } catch (error) {
+      // A cancelled or failed scan may have changed the in-memory parent links.
+      session.rebuild = true;
+      throw error;
     }
-    if (stopped()) throw new Error('已停止索引。');
-    const next = { version: this.version, records, updatedAt: Date.now() };
-    if (updated || Object.keys(cache.records).length !== Object.keys(records).length || !cache.updatedAt) {
-      await Zotero.File.putContentsAsync(this.path(libraryID), JSON.stringify(next));
-    }
-    this.libraries.set(libraryID, next);
-    const indexedIDs = new Set([...byID.keys(), ...Object.values(cache.records).flatMap(r => r.childIDs || [])]);
-    for (const [id, revision] of dirtySnapshot) if (indexedIDs.has(id) && this.dirty.get(id) === revision) this.dirty.delete(id);
-    report(`本地索引已更新：${groups.size} 个条目，本次更新 ${updated} 个。`);
-    return next;
   },
   record(root, children, stamp) {
     const field = name => String(root.getField(name) || '');
@@ -149,12 +226,17 @@ var SILibraryIndex = {
     }));
   },
   scope(cache, options) {
-    let records = Object.values(cache.records);
+    const session = this.sessions.get(Number(options.libraryID));
+    let records;
     let collectionAudit = [];
     if (options.mode === 'selected') {
       const ids = new Set(options.itemIDs || []);
-      records = records.filter(r => ids.has(r.id));
-    } else if (options.mode === 'collection') {
+      records = session?.cache === cache
+        ? [...ids].map(id => session.selection.get(id)).filter(Boolean).sort((a,b) => a.order - b.order)
+          .map(entry => entry.record)
+        : Object.values(cache.records).filter(r => ids.has(r.id));
+    } else records = Object.values(cache.records);
+    if (options.mode === 'collection') {
       const collection = Zotero.Collections.get(Number(options.collectionID));
       if (!collection || collection.libraryID !== Number(options.libraryID)) throw new Error('所选分类已删除或不属于当前图书馆。');
       const ids = new Set([Number(collection.id)]);
@@ -162,12 +244,17 @@ var SILibraryIndex = {
         for (const c of collection.getDescendents(false, 'collection', false)) ids.add(Number(c.id));
       }
       const memberIDs = new Set();
+      const indexedIDs = new Set(records.map(r => Number(r.id)));
       collectionAudit = [...ids].map(id => {
         const c = Zotero.Collections.get(id);
         if (!c || c.deleted || c.libraryID !== Number(options.libraryID)) return null;
         const members = new Set(c.getChildItems(true, false).map(Number));
-        for (const member of members) memberIDs.add(member);
-        return { id, name: c.name, members: [...members], indexed: records.filter(r => members.has(Number(r.id))).length };
+        let indexed = 0;
+        for (const member of members) {
+          memberIDs.add(member);
+          if (indexedIDs.has(member)) indexed++;
+        }
+        return { id, name: c.name, members: [...members], indexed };
       }).filter(Boolean);
       // Use live Zotero memberships: collection moves need not modify item dates.
       records = records.filter(r => memberIDs.has(Number(r.id)));

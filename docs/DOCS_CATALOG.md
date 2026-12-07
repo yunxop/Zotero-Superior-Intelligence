@@ -23,6 +23,8 @@
 
 ## 新增使用说明
 
+- [2.3.1 更新说明](RELEASE_2.3.1.md)涵盖文献库检索、PDF 任务取消与写作知识库保存。[插件代码图](plugin-code-map.png)展示主要模块和数据流。
+
 - [2.3.0 更新说明](RELEASE_2.3.0.md)涵盖作者与机构显示、连接测试提示、Anthropic 本地代理和 Codex 阅读连接器。
 
 - [CODEX_BRIDGE.md](CODEX_BRIDGE.md)：本地 MCP、阅读 skill、连接安装器、任务状态及七个工具的使用方式。

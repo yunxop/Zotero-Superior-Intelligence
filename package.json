@@ -1,6 +1,6 @@
 {
   "name": "zotero-superior-intelligence",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "description": "Zotero 10 AI Literature Assistant with native MinerU document parsing, deep PDF chat, auto-highlighting, and library-wide synthesis.",
   "main": "plugin_src/bootstrap.js",
   "scripts": {

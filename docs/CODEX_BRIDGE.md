@@ -6,7 +6,7 @@
 
 需要 Zotero 10、Python 3.11 或更新版本，以及支持本地 stdio MCP 的 Codex 客户端和 CLI。
 
-1. 解压 `zotero-si-codex-2.3.0.zip`。在 Zotero → 工具 → 插件 → 从文件安装插件，选择包内的 `zotero-superior-intelligence-2.3.0.xpi`，然后重启 Zotero。
+1. 解压 `zotero-si-codex-2.3.1.zip`。在 Zotero → 工具 → 插件 → 从文件安装插件，选择包内的 `zotero-superior-intelligence-2.3.1.xpi`，然后重启 Zotero。
 2. 打开 **SI 文献助手 → 文献分析 → 通过 Codex 阅读 → 连接 Codex**，点击 **启用本地连接**，再点击 **复制连接目录**。
 3. 在解压目录打开终端，先预览配置，再执行安装，把示例路径替换为刚复制的目录：
 

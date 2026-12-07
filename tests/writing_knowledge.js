@@ -139,6 +139,38 @@ const { DatabaseSync } = require('node:sqlite');
   await store.close(); assert.equal((await store.records()).length,0); // deletion survives reopening
   await service.restore([records[0].id]); assert.equal((await service.search({topic:'second topic'})).total,1);
   assert.equal((await store.records())[0].status,'approved');
+  const writeUTF8 = context.IOUtils.writeUTF8;
+  let mirrors = 0;
+  context.IOUtils.writeUTF8 = async (file,text) => {
+    if (path.basename(file) === 'knowledge.md') mirrors++;
+    await writeUTF8(file,text);
+  };
+  for (const outcome of ['success','failure','cancel','empty']) {
+    const paragraphs = Array.from({length:9},(_,i) => `The trees in plot ${i} provided measurable cooling for the ${outcome} experiment.`);
+    context.AutoHighlight.readPDF = async () => paragraphs.map(text => ({chars:chars(text)}));
+    let groups = 0;
+    context.LLMClient.complete = async messages => {
+      groups++;
+      if (groups === 2 && outcome === 'failure') throw Error('group failure');
+      if (groups === 2 && outcome === 'cancel') { service.stop(); throw Error('cancel'); }
+      const p = JSON.parse(messages[1].content).paragraphs[0];
+      return JSON.stringify({records:outcome === 'empty' ? [] : [{...candidate,chunkID:p.chunkID,quote:p.text}]});
+    };
+    mirrors = 0;
+    await service.start({topic:'trees',itemIDs:[2],semantic:false,notes:false,threshold:0}); await service.job.promise;
+    assert.equal(groups, ['failure','cancel'].includes(outcome) ? 2 : 3);
+    assert.equal(mirrors,outcome === 'empty' ? 0 : 1);
+    const markdown = fs.readFileSync(path.join(dir,'si-writing','knowledge.md'),'utf8');
+    assert.equal(markdown.includes(paragraphs[0]),outcome !== 'empty');
+    assert.equal(markdown.includes(paragraphs[8]),outcome === 'success');
+  }
+  // Simulate a process exit after a group committed but before the per-paper flush.
+  const recovered = {...records[0],id:'pending-recovery',quote:'Recovered pending mirror record'};
+  await store.add([recovered],{deferMirror:true});
+  await store.db.closeDatabase(); store.db=null; store.ready=null;
+  await store.open();
+  assert.ok(fs.readFileSync(path.join(dir,'si-writing','knowledge.md'),'utf8').includes(recovered.quote));
+
   // Recursive scopes include grandchildren, deduplicate memberships and isolate libraries.
   const scopeItems = new Map([1,2,3,4,5].map(id => [id,{id,libraryID:id===5 ? 2 : 1,deleted:id===4,isRegularItem:()=>true}]));
   const collections = new Map([

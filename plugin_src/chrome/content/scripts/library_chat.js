@@ -12,7 +12,7 @@ var SILibraryChat = {
     // Keep filtering English single letters and Chinese function words.
     return [...new Set(words.filter(w => !stop.has(w) && (w.length > 1 || /^[\u3400-\u9fff]$/.test(w))))];
   },
-  rank(sources, question) {
+  rank(sources, question, contextItems = new Set()) {
     const terms = this.terms(question);
     if (!terms.length) return [];
     const frequency = new Map(terms.map(t => [t, sources.filter(s => `${s.title} ${s.text}`.toLowerCase().includes(t)).length]));
@@ -20,10 +20,11 @@ var SILibraryChat = {
       const title = source.title.toLowerCase(), text = source.text.toLowerCase();
       const score = terms.reduce((sum, term) => sum + (title.includes(term) ? 3 : 0) + (text.includes(term) ? Math.log(1 + sources.length / (1 + frequency.get(term))) : 0), 0);
       return { source, score };
-    }).filter(r => r.score > 0).sort((a, b) => b.score - a.score);
+    }).filter(r => r.score > 0).sort((a, b) => b.score - a.score
+      || Number(contextItems.has(b.source.itemID)) - Number(contextItems.has(a.source.itemID)));
   },
-  select(sources, question, budget = 14000, contextSources = []) {
-    const contextItems = new Set(contextSources.map(s => s.itemID));
+  select(sources, question, budget = 14000, contextSources = [],
+    ranked = this.rank(sources, question, new Set(contextSources.map(s => s.itemID)))) {
     const fallbackCounts = new Map(), fallback = [];
     for (const source of [...contextSources.filter(s => s.kind !== 'metadata'), ...contextSources.filter(s => s.kind === 'metadata')]) {
       if (fallback.length >= 8) break;
@@ -34,20 +35,22 @@ var SILibraryChat = {
     // Spend the budget on this question's hits before bringing back old text.
     // Previous papers only break score ties, preserving relevant follow-ups
     // without letting an earlier topic displace stronger current evidence.
-    const ranked = this.rank(sources, question).sort((a, b) => b.score - a.score
-      || Number(contextItems.has(b.source.itemID)) - Number(contextItems.has(a.source.itemID)));
     const result = [], perPaper = new Map(), seen = new Set();
     let size = 0;
     const add = (source, limit) => {
-      const key = source.text.replace(/\s+/g, ' ').trim();
-      if (seen.has(key) || (perPaper.get(source.itemID) || 0) >= 4 || result.length >= 30) return false;
+      if ((perPaper.get(source.itemID) || 0) >= 4 || result.length >= 30) return false;
       const cost = source.text.length + source.title.length + 180;
       if (size + cost > limit) return false;
+      const key = source.text.replace(/\s+/g, ' ').trim();
+      if (seen.has(key)) return false;
       result.push(source); seen.add(key); size += cost;
       perPaper.set(source.itemID, (perPaper.get(source.itemID) || 0) + 1);
       return true;
     };
-    for (const { source } of ranked) add(source, budget);
+    for (const { source } of ranked) {
+      if (result.length >= 30) break;
+      add(source, budget);
+    }
     // A lexical hit leaves at most a third of the total budget for unmatched
     // history. With no hits, bounded prior evidence still supports follow-ups
     // such as "这些方法有什么局限".
@@ -104,7 +107,7 @@ var SILibraryChat = {
     try {
       const options = payload.options || {}, libraryID = Number(options.libraryID);
       report('正在检查本地元数据、笔记和注释索引…');
-      const cache = await SILibraryIndex.sync(libraryID, report, stopped);
+      const cache = await SILibraryIndex.sync(libraryID, report, stopped, action === 'index');
       const scope = SILibraryIndex.scope(cache, options);
       emit({ kind: 'scope', stats: scope.stats });
       if (action === 'index') return scope.stats;
@@ -148,8 +151,9 @@ var SILibraryChat = {
         }).filter(h => h.sources.length) : [];
         const contextSources = previous.length ? previous[previous.length - 1].sources : [];
         const context = previous.map(h => ({ question: h.question, summary: h.summary, titles: [...new Set(h.sources.map(s => s.title))].slice(0, 10) }));
-        matchedItems = new Set(this.rank(sources, question).map(r => r.source.itemID)).size;
-        sources = this.select(sources, question, 14000, contextSources);
+        const ranked = this.rank(sources, question, new Set(contextSources.map(s => s.itemID)));
+        matchedItems = new Set(ranked.map(r => r.source.itemID)).size;
+        sources = this.select(sources, question, 14000, contextSources, ranked);
         sources = sources.map((s,i) => ({ ...s, ref: `S${i+1}` }));
         if (!sources.length) markdown = `当前范围没有检索到相关资料（当前索引范围含 ${scope.stats.items} 个条目）。可尝试更换中英文关键词、扩大范围，或使用“范围综述”覆盖全部所选资料。`;
         else {
