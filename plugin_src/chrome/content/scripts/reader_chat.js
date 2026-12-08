@@ -445,9 +445,11 @@ var ReaderChat = {
       save.disabled = true;
       status.textContent = "正在保存到 Zotero 笔记…";
       try {
-        const note = await ZoteroAdapter.saveConversationNote(attachment, snapshot, state.noteID);
+        const note = await ZoteroAdapter.saveConversationNote(attachment, snapshot, state.noteID, state.lastSavedBody);
+        const copied = state.noteID != null && note.id !== state.noteID;
+        state.lastSavedBody = note.getNote();
         state.noteID = note.id;
-        status.textContent = "已保存到当前文献的笔记。继续对话后可再次点击更新。";
+        status.textContent = copied ? "原笔记已变更，本次对话已另存为新笔记。" : "已保存到当前文献的笔记。继续对话后可再次点击更新。";
       } catch (error) {
         status.textContent = `保存失败：${error.message}`;
         Zotero.logError(error);

@@ -63,10 +63,13 @@ var SIWritingStore = {
         }
         changed = true;
       }
-      if (changed) await this.db.queryAsync("INSERT INTO writing_meta VALUES ('pending-mirror','1') ON CONFLICT(id) DO UPDATE SET value=value+1");
+      if (changed) await this.markMirrorDirty();
     });
     if (changed && !deferMirror) await this.mirror();
     return changed;
+  },
+  markMirrorDirty() {
+    return this.db.queryAsync("INSERT INTO writing_meta VALUES ('pending-mirror','1') ON CONFLICT(id) DO UPDATE SET value=value+1");
   },
   async remove(ids, restore = false) {
     if (!Array.isArray(ids) || !ids.length || ids.length > 1000 || ids.some(id => typeof id !== "string")) throw new Error("请选择 1–1000 条记录。");
@@ -79,6 +82,7 @@ var SIWritingStore = {
         if (restore) delete r.deletedAt; else r.deletedAt = new Date().toISOString();
         await this.db.queryAsync("UPDATE writing_records SET data=? WHERE id=?", [JSON.stringify(r), id]);
       }
+      await this.markMirrorDirty();
     });
     await this.mirror();
   },
@@ -95,6 +99,7 @@ var SIWritingStore = {
       }
       r.status = status; r.reviewerNote = String(reviewerNote || "").slice(0, 5000); r.reviewedAt = new Date().toISOString();
       await this.db.queryAsync("UPDATE writing_records SET status=?, data=? WHERE id=?", [status, JSON.stringify(r), id]);
+      await this.markMirrorDirty();
     });
     await this.mirror();
   },

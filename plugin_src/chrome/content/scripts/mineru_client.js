@@ -13,6 +13,36 @@ var MinerUClient = {
   AGENT_TIMEOUT_MS: 600000,
   PRECISE_TIMEOUT_MS: 900000,
 
+  maxArchiveBytes: 64 * 1024 * 1024,
+  maxMarkdownBytes: 16 * 1024 * 1024,
+
+  async readResult(response, type, signal) {
+    const limit = type === "text" ? this.maxMarkdownBytes : this.maxArchiveBytes;
+    if (Number(response.headers?.get("content-length")) > limit) throw new Error("MinerU 结果超过大小限制。");
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error("无法分段读取 MinerU 结果。");
+    const chunks = [];
+    let size = 0;
+    try {
+      while (true) {
+        const { value, done } = await this.awaitWithSignal(reader.read(), signal);
+        if (done) break;
+        size += value.byteLength;
+        if (size > limit) throw new Error("MinerU 结果超过大小限制。");
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const bytes = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return type === "text" ? new TextDecoder().decode(bytes) : bytes.buffer;
+  },
+
   abortError() {
     const error = new Error("任务已取消。");
     error.name = "AbortError"; error.cancelled = true;
@@ -67,7 +97,9 @@ var MinerUClient = {
         let data = null;
         if (responseType && (response.ok || responseType === "json")) {
           try {
-            data = await this.awaitWithSignal(response[responseType](), signal);
+            data = responseType === "json"
+              ? await this.awaitWithSignal(response.json(), signal)
+              : await this.readResult(response, responseType, signal);
           } catch (error) {
             this.throwIfAborted(signal);
             // Error pages are not necessarily JSON, but timeout/cancellation still propagate.
@@ -336,12 +368,22 @@ var MinerUClient = {
         }
       }
       if (!markdownName) throw new Error("MinerU 解析包中没有 full.md 文件。");
-      const { NetUtil } = ChromeUtils.importESModule("resource://gre/modules/NetUtil.sys.mjs");
-      const stream = zipReader.getInputStream(markdownName);
+      const size = zipReader.getEntry(markdownName).realSize;
+      if (!Number.isSafeInteger(size) || size < 0 || size > this.maxMarkdownBytes) throw new Error("MinerU Markdown 超过大小限制。");
+      const stream = Components.classes["@mozilla.org/binaryinputstream;1"].createInstance(Components.interfaces.nsIBinaryInputStream);
+      stream.setInputStream(zipReader.getInputStream(markdownName));
       try {
-        this.throwIfAborted(signal);
-        return NetUtil.readInputStreamToString(stream, zipReader.getEntry(markdownName).realSize,
-          { charset: "UTF-8" });
+        const decoder = new TextDecoder("utf-8");
+        const parts = [];
+        for (let remaining = size; remaining > 0;) {
+          this.throwIfAborted(signal);
+          const count = Math.min(256 * 1024, remaining);
+          parts.push(decoder.decode(Uint8Array.from(stream.readByteArray(count)), { stream: true }));
+          remaining -= count;
+          if (remaining) await this.wait(0, signal);
+        }
+        parts.push(decoder.decode());
+        return parts.join("");
       } finally {
         stream.close();
       }

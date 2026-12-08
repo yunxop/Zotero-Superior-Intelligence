@@ -3,12 +3,12 @@ var SIWriting = {
   job: null,
   listeners: new Set(),
   config() {
-    return { key: Zotero.Prefs.get("extensions.zoteromineru.voyageKey", true) || "",
+    return { key: Zotero.MinerUAI.readCredential("voyageKey"),
       model: Zotero.Prefs.get("extensions.zoteromineru.voyageModel", true) || "voyage-4-lite" };
   },
   configure(key, model) {
     if (!String(model).trim()) throw new Error("请填写 Voyage 模型名称。");
-    Zotero.Prefs.set("extensions.zoteromineru.voyageKey", String(key).trim(), true);
+    Zotero.MinerUAI.saveCredential("voyageKey", String(key).trim());
     Zotero.Prefs.set("extensions.zoteromineru.voyageModel", String(model).trim(), true);
   },
   check(signal) { if (signal?.aborted) { const e = new Error("任务已停止，已保存的结果仍然保留。"); e.name = "AbortError"; throw e; } },

@@ -55,7 +55,12 @@ prefs.set('extensions.zoteromineru.taskSettings','broken JSON');assert.equal(loa
   Zotero:{Prefs:{get:()=>null,set(){}},getMainWindows:()=>[],debug(){},logError(){}}});
  vm.runInContext(fs.readFileSync('plugin_src/chrome/content/scripts/main.js','utf8'),ctx);
  const app=ctx.ZoteroMinerUAI;const signal=app.beginTask('shutdown');app.initialized=true;
+ let removed = false;
+ const pending = () => {};
+ app.pendingWindows.set({ removeEventListener(type, handler) { removed = type === 'load' && handler === pending; } }, pending);
  await app.destroy();
+ assert.equal(removed,true);
+ await app.onMainWindowLoad({get document(){throw Error('late window callback');}});
  assert.equal(signal.aborted,true);assert.equal(app.taskControllers.size,0);
  assert.deepEqual(closed,['zoteromineru:library','zoteromineru:dashboard','zoteromineru:writing']);assert.equal(ctx.Zotero.MinerUAI,undefined);
  assert.deepEqual(hooks,['text','library','reader']);

@@ -1,4 +1,4 @@
-# Zotero Superior Intelligence · SI 2.3.1
+# Zotero Superior Intelligence · SI 2.3.2
 
 <div align="center">
 
@@ -10,10 +10,10 @@
 
 [![Free](https://img.shields.io/badge/插件-免费使用-brightgreen)](#free)
 [![Open Source](https://img.shields.io/badge/开源-AGPL--3.0-green)](LICENSE)
-[![Version](https://img.shields.io/badge/版本-2.3.1-blue)](#install)
+[![Version](https://img.shields.io/badge/版本-2.3.2-blue)](#install)
 [![Zotero](https://img.shields.io/badge/Zotero-10.0.x-red)](https://www.zotero.org/)
 
-[核心功能](#features) · [2.3.1 更新说明](docs/RELEASE_2.3.1.md) · [安装使用](#install) · [常见问题](#faq) · [English](#english)
+[核心功能](#features) · [2.3.2 更新说明](docs/RELEASE_2.3.2.md) · [安装使用](#install) · [常见问题](#faq) · [English](#english)
 
 </div>
 
@@ -83,7 +83,7 @@ AI 选择值得保留的原句，插件核验原文并利用文字坐标生成 Z
 
 在 **SI 文献助手 → 文献分析 → 通过 Codex 阅读 → 连接 Codex** 启用本地连接，安装配套 MCP 和阅读 skill 后，即可在 Codex 聊天中读取 Zotero 当前选中的论文，生成总结、表格总结或双栏批注 HTML，并保存回对应文献。支持任务状态查看、分批读取正文、来源校验、重复结果复用与修改后另存新版本。
 
-构建会同时输出 `zotero-si-codex-2.3.1.zip`，包含插件、Python 连接器和安装说明。这条链路使用当前 Codex 聊天，不调用 SI 的模型 API 或 MinerU；需 Python 3.11+，扫描 PDF 需先 OCR。[安装与使用指南](docs/CODEX_BRIDGE.md) · [手动文件交接](docs/CODEX_READING.md)
+构建会同时输出 `zotero-si-codex-2.3.2.zip`，包含插件、Python 连接器和安装说明。这条链路使用当前 Codex 聊天，不调用 SI 的模型 API 或 MinerU；需 Python 3.11+，扫描 PDF 需先 OCR。[安装与使用指南](docs/CODEX_BRIDGE.md) · [手动文件交接](docs/CODEX_READING.md)
 
 ### ✍️ 科研语料提取：把读过的论文变成可复用的写作积累
 
@@ -148,11 +148,11 @@ AI 选择值得保留的原句，插件核验原文并利用文字坐标生成 Z
 
 <a id="install"></a>
 
-## 安装 2.3.1
+## 安装 2.3.2
 
 **支持 Zotero 10.0.x。当前安装包不支持 Zotero 7/8/9。**
 
-1. 从 [GitHub Releases](https://github.com/yunxop/Zotero-Superior-Intelligence/releases) 查看已发布安装包。**2.3.1 构建文件名为 `zotero-superior-intelligence-2.3.1.xpi`**。若 Releases 尚未提供该版本，可从源码构建。
+1. 从 [GitHub Releases](https://github.com/yunxop/Zotero-Superior-Intelligence/releases) 查看已发布安装包。**2.3.2 构建文件名为 `zotero-superior-intelligence-2.3.2.xpi`**。若 Releases 尚未提供该版本，可从源码构建。
 2. 打开 Zotero → **工具 → 插件**，通过齿轮菜单选择“从文件安装插件”，选择 `.xpi` 文件。
 3. 重启 Zotero，在设置中打开 **Superior Intelligence (SI)**，配置模型接口并测试连接。
 4. 在文献列表右键打开 **SI 文献助手**，或从工具菜单打开 **SI** 工作台。
@@ -206,7 +206,7 @@ AI 选择值得保留的原句，插件核验原文并利用文字坐标生成 Z
 git clone https://github.com/yunxop/Zotero-Superior-Intelligence.git
 cd Zotero-Superior-Intelligence
 python build_xpi.py
-# 输出 dist/zotero-superior-intelligence-2.3.1.xpi
+# 输出 dist/zotero-superior-intelligence-2.3.2.xpi
 ```
 
 开发测试使用 Node.js 22.13+ / 24，以及 Playwright：
@@ -227,7 +227,7 @@ npm run test:writing
 
 ## English
 
-**Zotero Superior Intelligence (SI) 2.3.1 is a free, open-source research assistant for Zotero 10.0.x. No plugin subscription, membership, or paid feature tier. Third-party API services may charge separately.**
+**Zotero Superior Intelligence (SI) 2.3.2 is a free, open-source research assistant for Zotero 10.0.x. No plugin subscription, membership, or paid feature tier. Third-party API services may charge separately.**
 
 - **Chat with PDFs:** ask follow-up questions in the reader sidebar, edit answers, and save Zotero notes.
 - **Highlight papers automatically:** create color-coded PDF annotations for findings, mechanisms, methods, research gaps, and reusable passages.
@@ -237,7 +237,7 @@ npm run test:writing
 
 The plugin stores the knowledge base locally in SQLite and Markdown. Cloud analysis sends relevant text to your configured providers. Local compatible LLM endpoints and keyword-only filtering are available. Scanned PDFs require OCR for source-linked extraction.
 
-See [Releases](https://github.com/yunxop/Zotero-Superior-Intelligence/releases) for published builds. The 2.3.1 build artifact is `zotero-superior-intelligence-2.3.1.xpi`.
+See [Releases](https://github.com/yunxop/Zotero-Superior-Intelligence/releases) for published builds. The 2.3.2 build artifact is `zotero-superior-intelligence-2.3.2.xpi`.
 
 ## 许可证与鸣谢
 

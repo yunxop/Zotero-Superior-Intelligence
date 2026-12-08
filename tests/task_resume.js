@@ -7,7 +7,7 @@ const abort = error => error?.name === 'AbortError' && error.cancelled === true;
 const config = { llmApiBase: 'https://example.test/v1', llmApiKey: 'sk-DO-NOT-PERSIST', llmModel: 'test-model', llmProvider: 'openai', llmSlot: 1, llmThinking: false, llmMaxTokens: 8192 };
 const disk = new Map();
 function context(persistent = true) {
-  const ctx = vm.createContext({ console, AbortController, TextDecoder, TextEncoder, setTimeout, clearTimeout, fetch: () => { throw Error('unexpected fetch'); }, LLMUsage: { record() {} }, SIError: { describe: error => error.message }, Zotero: { DataDirectory: { dir: '/zotero-data' }, logError() {} }, PathUtils: { join: (...parts) => parts.join('/') }, IOUtils: {
+  const ctx = vm.createContext({ console, AbortController, TextDecoder, TextEncoder, setTimeout, clearTimeout, fetch: () => { throw Error('unexpected fetch'); }, LLMUsage: { record() {} }, SIError: { describe: error => error.message }, Zotero: { Search: class { addCondition(){} async search(){return [];} }, DataDirectory: { dir: '/zotero-data' }, logError() {} }, PathUtils: { join: (...parts) => parts.join('/') }, IOUtils: {
     async readJSON(path) { if (!disk.has(path)) { const error = Error('missing'); error.name = 'NotFoundError'; throw error; } return JSON.parse(disk.get(path)); },
     async writeJSON(path, value, options) { assert.equal(options.tmpPath, path + '.tmp'); assert.equal(options.flush, true); disk.set(path, JSON.stringify(value)); }
   } });
@@ -20,6 +20,10 @@ const analyze = (ctx, source, options, cfg = config, prompt = '') => ctx.LLMClie
 const watchdog = setTimeout(() => { console.error('task resume tests did not finish'); process.exit(1); }, 10000);
 (async () => {
   let ctx = context();
+  ctx.TaskCheckpointCache.maxBytes = 256;
+  assert.equal(await ctx.TaskCheckpointCache.put('oversized', {resumeKey:'r', final:'a'.repeat(300)}), false);
+  assert.equal(await ctx.TaskCheckpointCache.get('oversized'), null);
+  ctx = context();
   for (const text of ['', 'abc', '中文📚', 'x\ud800']) assert.equal(ctx.TaskCheckpointCache.hashText(text), crypto.createHash('sha256').update(text).digest('hex'));
   assert.equal(ctx.TaskCheckpointCache.keyFor('x', { a:1, b:2 }), ctx.TaskCheckpointCache.keyFor('x', { b:2, a:1 }));
   const source = 'A'.repeat(90001), controller = new AbortController();
@@ -175,7 +179,7 @@ const watchdog = setTimeout(() => { console.error('task resume tests did not fin
 
   ctx=context();
   const zipController=new AbortController(); let removed=0,opened=0;
-  ctx.fetch=async (_url,options)=>{assert(options.signal);assert.equal(options.signal.aborted,false);return {ok:true,arrayBuffer:async()=>new Uint8Array([1]).buffer};};
+  ctx.fetch=async (_url,options)=>{assert(options.signal);assert.equal(options.signal.aborted,false);return {ok:true,body:new Response(new Uint8Array([1])).body};};
   ctx.Zotero.getTempDirectory=()=>({clone:()=>({path:'/tmp/test.zip',append(){}})});
   ctx.Components={classes:{'@mozilla.org/libjar/zip-reader;1':{createInstance:()=>({open(){opened++;},close(){}})}},interfaces:{nsIZipReader:{}}};
   ctx.IOUtils.write=async()=>{zipController.abort();}; ctx.IOUtils.remove=async()=>{removed++;};

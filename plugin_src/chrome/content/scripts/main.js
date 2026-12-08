@@ -9,6 +9,7 @@ var ZoteroMinerUAI = {
   initialized: false,
   rootURI: "",
   paneId: null,
+  pendingWindows: new Map(),
   taskControllers: new Map(),
   summarySaveLocks: new Map(),
   dashboardJob: null,
@@ -50,6 +51,7 @@ var ZoteroMinerUAI = {
 
     // 等待 Zotero 核心完全就绪
     await Zotero.initializationPromise;
+    try { this.migrateCredentials(); } catch (error) { Zotero.logError(error); }
     this.recoverSummaryTasks();
     if (typeof SICodexBridge !== "undefined" && Zotero.Prefs.get("extensions.zoteromineru.codexBridgeEnabled", true)) {
       try { await this.setCodexBridgeEnabled(true); }
@@ -79,7 +81,12 @@ var ZoteroMinerUAI = {
           if (win.document && win.document.readyState === "complete") {
             this.onMainWindowLoad(win);
           } else if (win.addEventListener) {
-            win.addEventListener("load", () => this.onMainWindowLoad(win), { once: true });
+            const loaded = () => {
+              this.pendingWindows.delete(win);
+              this.onMainWindowLoad(win);
+            };
+            this.pendingWindows.set(win, loaded);
+            win.addEventListener("load", loaded, { once: true });
           }
         }
       }
@@ -197,6 +204,7 @@ var ZoteroMinerUAI = {
 
   /** 主窗口和条目菜单各保留一个入口，具体操作集中在助手页面。 */
   async onMainWindowLoad(window) {
+    if (this.shuttingDown) return;
     const doc = window.document;
     if (!doc) return;
     const itemMenu = doc.getElementById("zotero-itemmenu");
@@ -249,11 +257,60 @@ var ZoteroMinerUAI = {
   /**
    * 获取用户当前偏好配置
    */
+  credentialCodec() {
+    return Components.classes["@mozilla.org/security/sdr;1"].getService(Components.interfaces.nsISecretDecoderRing);
+  },
+
+  sealCredential(value) {
+    if (!value) return "";
+    const codec = this.credentialCodec();
+    const encoded = encodeURIComponent(value);
+    const sealed = codec.encryptString(encoded);
+    if (codec.decryptString(sealed) !== encoded) throw new Error("无法验证密钥加密结果。");
+    return sealed;
+  },
+
+  openCredential(sealed) {
+    return sealed ? decodeURIComponent(this.credentialCodec().decryptString(sealed)) : "";
+  },
+
+  readCredential(name) {
+    const key = "extensions.zoteromineru." + name;
+    const sealed = Zotero.Prefs.get(key + "Encrypted", true);
+    return sealed ? this.openCredential(sealed) : Zotero.Prefs.get(key, true) || "";
+  },
+
+  saveCredential(name, value) {
+    const key = "extensions.zoteromineru." + name;
+    const sealed = this.sealCredential(value);
+    Zotero.Prefs.set(key + "Encrypted", sealed, true);
+    Zotero.Prefs.set(key, "", true);
+  },
+
+  migrateCredentials() {
+    for (const name of ["mineruToken", "voyageKey", "llmApiKey"]) {
+      const legacy = Zotero.Prefs.get("extensions.zoteromineru." + name, true);
+      if (legacy) this.saveCredential(name, legacy);
+    }
+    const key = "extensions.zoteromineru.llmProfiles";
+    const raw = Zotero.Prefs.get(key, true);
+    if (!raw) return;
+    const profiles = JSON.parse(raw);
+    if (Array.isArray(profiles) && profiles.some(profile => profile?.apiKey)) {
+      for (const profile of profiles) {
+        if (!profile?.apiKey) continue;
+        profile.sealedKey = this.sealCredential(profile.apiKey);
+        delete profile.apiKey;
+      }
+      Zotero.Prefs.set(key, JSON.stringify(profiles), true);
+    }
+  },
+
   getProfiles() {
     const old = {
       provider: Zotero.Prefs.get("extensions.zoteromineru.llmProvider", true) || "deepseek",
       apiBase: Zotero.Prefs.get("extensions.zoteromineru.llmApiBase", true) || "https://api.deepseek.com/v1",
-      apiKey: Zotero.Prefs.get("extensions.zoteromineru.llmApiKey", true) || "",
+      apiKey: this.readCredential("llmApiKey"),
       model: Zotero.Prefs.get("extensions.zoteromineru.llmModel", true) || "deepseek-flash"
     };
     const defaults = [old,
@@ -270,7 +327,7 @@ var ZoteroMinerUAI = {
         name: String(value.name || `配置 ${index + 1}`),
         provider: String(value.provider || "custom"),
         apiBase: String(value.apiBase || ""),
-        apiKey: String(value.apiKey || ""),
+        apiKey: value.sealedKey ? this.openCredential(value.sealedKey) : String(value.apiKey || ""),
         model: String(value.model || "")
       };
     });
@@ -298,7 +355,8 @@ var ZoteroMinerUAI = {
       apiKey: String(profile.apiKey || "").trim(),
       model: String(profile.model || "").trim()
     };
-    Zotero.Prefs.set("extensions.zoteromineru.llmProfiles", JSON.stringify(profiles), true);
+    const protectedProfiles = profiles.map(({ apiKey, ...settings }) => ({ ...settings, sealedKey: this.sealCredential(apiKey) }));
+    Zotero.Prefs.set("extensions.zoteromineru.llmProfiles", JSON.stringify(protectedProfiles), true);
   },
 
   getUsage() { return LLMUsage.read(); },
@@ -738,13 +796,25 @@ var ZoteroMinerUAI = {
         const parentID = result.targetItem.isAttachment?.() ? result.targetItem.parentItemID || null : result.targetItem.id;
         if (note?.isNote?.() && !note.deleted && note.libraryID === result.targetItem.libraryID && (note.parentID || null) === parentID) return note;
       }
+      const receipt = cacheKey ? "SI-summary:" + cacheKey : null;
+      if (receipt) {
+        const search = new Zotero.Search();
+        search.libraryID = result.targetItem.libraryID;
+        search.addCondition("itemType", "is", "note");
+        search.addCondition("tag", "is", receipt);
+        const parentID = result.targetItem.isAttachment?.() ? result.targetItem.parentItemID || null : result.targetItem.id;
+        for (const id of await search.search()) {
+          const note = Zotero.Items.get(id);
+          if (note?.isNote?.() && !note.deleted && (note.parentID || null) === parentID) return note;
+        }
+      }
       const angle = result.promptType === "table_summary" ? "表格总结"
         : this.getSummaryPromptPresets().find(preset => preset.id === promptPreset)?.label || "综合阅读";
       const kind = result.promptType === "table_summary" ? angle : `文献总结 · ${angle}`;
       const timing = result.timings ? `**耗时：** 正文准备 ${(result.timings.extractionMs/1000).toFixed(1)} 秒${result.timings.cached ? "（复用缓存）" : ""}；模型生成 ${(result.timings.modelMs/1000).toFixed(1)} 秒\n\n` : "";
       const header = `**文献：** ${result.title}\n\n**总结角度：** ${angle}\n\n**生成时间：** ${new Date().toLocaleString("zh-CN")}\n\n${timing}---\n\n`;
       this.checkTaskSignal(signal);
-      const note = await ZoteroAdapter.createChildNote(result.targetItem, `${result.incomplete ? "未完成 · " : ""}${kind} · ${result.title}`, header + result.markdown);
+      const note = await ZoteroAdapter.createChildNote(result.targetItem, `${result.incomplete ? "未完成 · " : ""}${kind} · ${result.title}`, header + result.markdown, { signal, tags: receipt ? [receipt] : [] });
       if (checkpoint && note?.id) {
         try { await TaskCheckpointCache.put(cacheKey, { ...checkpoint, noteID: note.id }, { updateNoteID: true }); }
         catch (error) { try { Zotero.logError(error); } catch (_) {} }
@@ -765,7 +835,7 @@ var ZoteroMinerUAI = {
     return {
       mineruMode: Zotero.Prefs.get("extensions.zoteromineru.mineruMode", true) || "agent",
       mineruModel: Zotero.Prefs.get("extensions.zoteromineru.mineruModel", true) === "pipeline" ? "pipeline" : "vlm",
-      mineruToken: Zotero.Prefs.get("extensions.zoteromineru.mineruToken", true) || "",
+      mineruToken: this.readCredential("mineruToken"),
       llmSlot: slot,
       ...(profile.provider === "anthropic" && { anthropicMaxTokens: profile.anthropicMaxTokens }),
       llmProvider: profile.provider,
@@ -945,6 +1015,8 @@ var ZoteroMinerUAI = {
    */
   async destroy() {
     this.shuttingDown = true;
+    for (const [win, loaded] of this.pendingWindows) win.removeEventListener("load", loaded);
+    this.pendingWindows.clear();
     if (typeof SICodexBridge !== "undefined") await SICodexBridge.stop();
     this.dashboardSubscribers.clear();
     for (const controller of this.taskControllers.values()) controller.abort();

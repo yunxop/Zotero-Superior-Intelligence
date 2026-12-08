@@ -4,6 +4,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('nod
  const item={id:3,libraryID:1,isAttachment:()=>false,getField:()=> 'Paper'};
  const ctx=vm.createContext({AbortController,setTimeout,clearTimeout,console,Zotero:{Prefs:{get:key=>prefs.get(key),set:(key,value)=>prefs.set(key,value)},Items:{get:id=>id===3?item:notes.get(id)},logError(){}}});
  for(const file of ['main.js','batch.js'])vm.runInContext(fs.readFileSync('plugin_src/chrome/content/scripts/'+file,'utf8'),ctx);
+ ctx.Zotero.Search=class { addCondition(){} async search(){return [...notes.keys()];} };
  ctx.TaskCheckpointCache={get:async key=>records.get(key),put:async(key,record)=>records.set(key,record)};
  records.set('checkpoint',{resumeKey:'summary:1:PDF',final:'answer'});
  ctx.ZoteroAdapter={createChildNote:async()=>{created++;await Promise.resolve();const note={id:created+100,libraryID:1,parentID:3,isNote:()=>true};notes.set(note.id,note);return note;}};
@@ -12,6 +13,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('nod
  assert.equal(created,1);assert.equal(both[0].id,both[1].id);
  vm.runInContext(fs.readFileSync('plugin_src/chrome/content/scripts/main.js','utf8'),ctx);
  await ctx.ZoteroMinerUAI.saveSummary(result);assert.equal(created,1,'restored completed result must reuse its existing note');
+ delete records.get('checkpoint').noteID;await ctx.ZoteroMinerUAI.saveSummary(result);assert.equal(created,1,'recover committed note without file receipt');
  notes.get(both[0].id).deleted=true;await ctx.ZoteroMinerUAI.saveSummary(result);assert.equal(created,2,'deleted notes must be safely recreated');
  const savedGet=ctx.TaskCheckpointCache.get;let cacheRelease;
  ctx.TaskCheckpointCache.get=async()=>new Promise(resolve=>cacheRelease=resolve);

@@ -137,7 +137,8 @@ var TaskCheckpointCache = {
     }
     this.entries.set(key, { ...accepted, updatedAt: Date.now() });
     this._prune();
-    return this._persist();
+    const retained = this.entries.has(key);
+    return await this._persist() && retained;
   },
   async clear(resumeKey) {
     await this._load();

@@ -80,6 +80,7 @@ Object.assign(SIWritingStore, {
       if (old && old!==t.name) t.aliases=[...new Set([...t.aliases,old])];
       t.updatedAt=new Date().toISOString();
       await this.db.queryAsync('INSERT OR REPLACE INTO writing_topics VALUES (?, ?)',[t.id,JSON.stringify(t)]); saved=t;
+      await this.markMirrorDirty();
     });
     await this.mirror(); return saved;
   },
@@ -106,6 +107,7 @@ Object.assign(SIWritingStore, {
       const t=await this.topicByID(id); if(t.mergedInto) throw new Error('主题已合并。');
       t.deletedAt=new Date().toISOString(); t.updatedAt=t.deletedAt;
       await this.db.queryAsync('UPDATE writing_topics SET data=? WHERE id=?',[JSON.stringify(t),id]);
+      await this.markMirrorDirty();
     }); await this.mirror();
   },
   async mergeTopics(fromID,toID) {
@@ -127,6 +129,7 @@ Object.assign(SIWritingStore, {
       to.updatedAt=new Date().toISOString(); from.mergedInto=toID; from.deletedAt=to.updatedAt;
       await this.db.queryAsync('UPDATE writing_topics SET data=? WHERE id=?',[JSON.stringify(to),toID]);
       await this.db.queryAsync('UPDATE writing_topics SET data=? WHERE id=?',[JSON.stringify(from),fromID]);
+      await this.markMirrorDirty();
     }); await this.mirror();
   },
   async linkRecords(ids,fromID,toID,mode) {
@@ -144,6 +147,7 @@ Object.assign(SIWritingStore, {
         if(mode!=='unlink') r.topicIds=[...new Set([...r.topicIds,toID])];
         await this.db.queryAsync('UPDATE writing_records SET data=? WHERE id=?',[JSON.stringify(r),id]);
       }
+      await this.markMirrorDirty();
     }); await this.mirror();
   },
   async saveBatch(batch) {

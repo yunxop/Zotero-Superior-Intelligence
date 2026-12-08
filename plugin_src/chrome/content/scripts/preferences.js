@@ -78,7 +78,7 @@
     // Persist HTML controls explicitly: Zotero's preference binding does not
     // reliably bind HTML elements inside a dynamically registered XUL pane.
     for (const [id, key, checkbox] of [
-      ["mineruToken", "mineruToken", false],
+
       ["autoGenerateNote", "autoGenerateNote", true],
       ["autoTag", "autoTag", true]
     ]) {
@@ -106,6 +106,11 @@
 
     // Eight independent model profiles. Existing saved slots retain their values.
     const app = Zotero.MinerUAI;
+    const tokenField = doc.getElementById("mineruToken");
+    if (tokenField) {
+      tokenField.value = app.readCredential("mineruToken");
+      tokenField.addEventListener("change", () => app.saveCredential("mineruToken", normalizeToken(tokenField.value)));
+    }
     const slotField = doc.getElementById("llmSlot");
     const nameField = doc.getElementById("llmProfileName");
     const providerField = doc.getElementById("llmProvider");
@@ -384,7 +389,7 @@
             tokenField.value = token;
             tokenField.dispatchEvent(new Event("input", { bubbles: true }));
           }
-          if (token) Zotero.Prefs.set("extensions.zoteromineru.mineruToken", token, true);
+          if (token) app.saveCredential("mineruToken", token);
           Zotero.Prefs.set(modelKey, model, true);
 
           if (mode === "precise" && !token) {

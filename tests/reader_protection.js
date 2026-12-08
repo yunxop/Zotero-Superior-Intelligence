@@ -4,7 +4,7 @@ const assert = require('node:assert/strict'), fs = require('node:fs'), vm = requ
  const attachment={id:8,libraryID:1,parentItemID:3,attachmentFilename:'paper.pdf'};
  items.set(3,{id:3,getField:()=> 'Paper'});
  const Zotero={Prefs:{get:key=>prefs.get(key),set:(key,value)=>prefs.set(key,value)},Items:{get:id=>items.get(id)},logError(){},
-  Item:class{constructor(type){assert.equal(type,'note');created.push(this);}isNote(){return true;}setNote(html){this.html=html;}async saveTx(){if(saveRelease!==null)await new Promise(r=>saveRelease=r);this.id ||=nextID++;items.set(this.id,this);}}};
+  Item:class{constructor(type){assert.equal(type,'note');created.push(this);}isNote(){return true;}getNote(){return this.html;}setNote(html){this.html=html;}async saveTx(){if(saveRelease!==null)await new Promise(r=>saveRelease=r);this.id ||=nextID++;items.set(this.id,this);}}};
  const ctx=vm.createContext({Zotero,AbortController,setTimeout,clearTimeout,navigator:{},console});
  for(const file of ['main.js','markdown_renderer.js','zotero_adapter.js','reader_chat.js'])vm.runInContext(fs.readFileSync('plugin_src/chrome/content/scripts/'+file,'utf8'),ctx);
  const app=ctx.ZoteroMinerUAI,chat=ctx.ReaderChat;
@@ -31,6 +31,9 @@ const assert = require('node:assert/strict'), fs = require('node:fs'), vm = requ
  await button('保存对话到文献笔记').listeners.click();assert.equal(created.length,2);assert.notEqual(state.noteID,old.id);assert.equal(old.html,oldHTML);
  const newID=state.noteID;state.history.push({role:'user',content:'followup'},{role:'assistant',content:'more answer'});
  await button('保存对话到文献笔记').listeners.click();assert.equal(created.length,2);assert.equal(state.noteID,newID);assert.match(items.get(newID).html,/more answer/);
+ items.get(newID).setNote('edited in Zotero');
+ await button('保存对话到文献笔记').listeners.click();
+ assert.equal(items.get(newID).html,'edited in Zotero');assert.notEqual(state.noteID,newID);
  app.saveTaskSettings('reader',{thinking:true,maxTokens:32768});chat.render(doc,body);
  assert.equal(button('思考：开启').attributes['aria-pressed'],'true');
  const limit=all(body).find(n=>n.attributes['aria-label']==='回答 Token 上限');assert.equal(limit.value,'32768');

@@ -144,11 +144,11 @@ var ZoteroAdapter = {
   },
 
   /** Save the current reader conversation as a readable Zotero note. */
-  async saveConversationNote(attachment, history, existingNoteID = null) {
+  async saveConversationNote(attachment, history, existingNoteID = null, lastSavedBody = null) {
     if (!history?.length) throw new Error("当前还没有可以保存的对话。");
     const parent = attachment.parentItemID ? Zotero.Items.get(attachment.parentItemID) : null;
     let note = existingNoteID ? Zotero.Items.get(existingNoteID) : null;
-    if (!note?.isNote?.() || note.deleted || note.libraryID !== attachment.libraryID || (note.parentID || null) !== (parent?.id || null)) {
+    if (!note?.isNote?.() || lastSavedBody == null || note.getNote() !== lastSavedBody || note.deleted || note.libraryID !== attachment.libraryID || (note.parentID || null) !== (parent?.id || null)) {
       note = new Zotero.Item("note");
       note.libraryID = attachment.libraryID;
       if (parent) note.parentID = parent.id;

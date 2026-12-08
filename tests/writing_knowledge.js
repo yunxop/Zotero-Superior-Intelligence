@@ -25,7 +25,7 @@ const { DatabaseSync } = require('node:sqlite');
   const context = vm.createContext({ console, setTimeout, clearTimeout, AbortController,
     PathUtils: path, IOUtils: { makeDirectory: p => fs.promises.mkdir(p, {recursive:true}), writeUTF8: (p,v) => fs.promises.writeFile(p,v) },
     Zotero: { DBConnection: DB, DataDirectory: { dir }, Prefs: { get: k => prefs.get(k), set: (k,v) => prefs.set(k,v) },
-      MinerUAI: { getConfig: () => ({llmModel:'test-model'}) }, Items: { get: id => ({id}) }, Libraries: { get: () => ({libraryType:'user'}) } }
+      MinerUAI: { readCredential: k => prefs.get(k) || "", saveCredential: (k,v) => prefs.set(k,v), getConfig: () => ({llmModel:'test-model'}) }, Items: { get: id => ({id}) }, Libraries: { get: () => ({libraryType:'user'}) } }
   });
   for (const name of ['task_checkpoints','writing_core','writing_store','writing_topics','writing_service']) vm.runInContext(fs.readFileSync(path.join(__dirname, '../plugin_src/chrome/content/scripts/'+name+'.js'),'utf8'),context);
   const core = context.SIWritingCore, store = context.SIWritingStore, service = context.SIWriting;
@@ -131,7 +131,12 @@ const { DatabaseSync } = require('node:sqlite');
   const topicNote = await service.saveNote(parent,noteRecords,'paper-second','second <topic>');
   assert.match(notes.get(topicNote).html,/<h2>科研写作知识库 · second &lt;topic&gt;<\/h2>/);
   assert.notEqual(topicNote,firstNote);
-  await service.remove([records[0].id]);
+  const originalWrite = context.IOUtils.writeUTF8;
+  context.IOUtils.writeUTF8 = async () => { throw Error('disk unavailable'); };
+  await assert.rejects(service.remove([records[0].id]), /disk unavailable/);
+  context.IOUtils.writeUTF8 = originalWrite;
+  await store.close();
+  await store.open();
   assert.equal((await service.search()).total,0); assert.equal((await service.topics()).filter(t=>t.count>0).length,0);
   assert.ok(!fs.readFileSync(path.join(dir,'si-writing','knowledge.md'),'utf8').includes(quote));
   await assert.rejects(service.export('training'),/没有/);
